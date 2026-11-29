@@ -1,4 +1,4 @@
-module github.com/burgrp/bleriot/dongle/py32f403/firmware
+module github.com/burgrp/bleriot/dongle/py32f403/fw
 
 go 1.25.2
 

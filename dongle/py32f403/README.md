@@ -140,7 +140,7 @@ The shared [codec](../../lib/shared/dongle/protocol.go) defines the wire format.
 
 ## Build and flash
 
-The board definition is [firmware/target.json](firmware/target.json) in this
+The board definition is [fw/target.json](fw/target.json) in this
 repository. Firmware defines its pins and USB identity.
 TinyGo supplies only the generic PY32F403 port.
 Use the native USB support from the
@@ -150,7 +150,7 @@ Keep `TINYGOROOT` pointed at that checkout.
 From the repository root, run:
 
 ```sh
-cd dongle/py32f403/firmware
+cd dongle/py32f403/fw
 make test
 make build
 ```
@@ -177,6 +177,30 @@ make flash
 The default pyOCD target is `py32f403xb`.
 Select `PYOC_TARGET` explicitly if the fitted device requires another target.
 Flashing has not been tested on the physical board.
+
+## Software tests
+
+From the repository root, run the firmware checks:
+
+```sh
+make -C dongle/py32f403/fw test build
+```
+
+The firmware tests cover configuration, packet transmission, invalid commands,
+radio failures, and malformed frames.
+The build checks the board target and TinyGo-only USB code.
+It does not execute the firmware on hardware.
+
+Run the host transport tests separately:
+
+```sh
+cd lib
+go test -race ./shared/dongle ./site/py32dongle ./site/radio ./site/engine ./site/cli
+```
+
+These tests cover frame validation, USB descriptors, command completion, receive
+events, queue overflow, reconnection, and safe reply guards.
+They use test doubles and do not verify physical USB or RF timing.
 
 ## Host access and verification
 
