@@ -1,5 +1,5 @@
 TINYGO ?= tinygo
-TARGET ?= bleriot-py32f403
+TARGET ?= ./target.json
 PYOC_TARGET ?= py32f403xb
 
 .PHONY: build test flash

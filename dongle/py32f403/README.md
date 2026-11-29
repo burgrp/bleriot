@@ -140,8 +140,10 @@ The shared [codec](../../lib/shared/dongle/protocol.go) defines the wire format.
 
 ## Build and flash
 
-Use a TinyGo compiler with the `bleriot-py32f403` target.
-The target and native USB driver are in the
+The board definition is [firmware/target.json](firmware/target.json) in this
+repository. Firmware defines its pins and USB identity.
+TinyGo supplies only the generic PY32F403 port.
+Use the native USB support from the
 [TinyGo support branch](https://github.com/burgrp/tinygo/tree/feat/py32f403-usb).
 Keep `TINYGOROOT` pointed at that checkout.
 
@@ -153,6 +155,8 @@ make test
 make build
 ```
 
+The Makefile passes `-target ./target.json`.
+This selects the board's USB, external clock, and timer profiles.
 The build writes `image.elf` and reports flash and RAM use.
 The board target uses no scheduler and a leaking heap.
 The compiled steady-state TX/RX path has no reported heap allocations.

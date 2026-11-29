@@ -1,0 +1,11 @@
+{
+    "inherits": ["py32f403xb"],
+    "build-tags": [
+        "py32f403_usb",
+        "py32f403_hse12_72mhz",
+        "py32f403_highres"
+    ],
+    "serial": "none",
+    "scheduler": "none",
+    "gc": "leaking"
+}
