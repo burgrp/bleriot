@@ -1,11 +1,11 @@
 # site — BleRiot host library
 
-`lib/site` is the host (Linux-SBC) half of the BleRiot hub, packaged as a
-**library** that a site repository drives with **inventory-as-code**. It owns all
-protocol intelligence — per-node XTEA keys, register tables, retries/timeouts,
-channel sweep scheduling, and the Registry client — and drives the radio
-directly over one or more USB dongles (an [MCP2210](../../dongle/mcp2210) USB-to-SPI bridge
-driving a PAN211x; the dongle has no microcontroller and no firmware).
+`lib/site` is the Linux host library for BleRiot.
+A site program supplies its inventory as Go values.
+The host owns node keys, register tables, retries, channel scheduling, and the
+Registry client.
+It supports [MCP2210](../../dongle/mcp2210) USB-to-SPI dongles and
+[PY32F403](../../dongle/py32f403) native USB bulk dongles.
 
 For every BleRiot register the hub acts as a
 [Registry](https://github.com/burgrp/reg) provider: it publishes the register's
@@ -97,6 +97,12 @@ an orphan channel, and unplugging it frees the device to be reassigned, possibly
 to a different channel, when it returns. USB serials provide stable selectors
 across hidraw renumbering, but a channel is not pinned to one physical dongle.
 
+The hub prefers PY32 dongles when both types are available.
+Each request uses the live device's guard: 1 ms for PY32 or 20 ms for MCP2210.
+A replacement cannot transmit a request with an insufficient guard.
+Registration validates the maximum supported guard plus 10 ms of reply headroom.
+The default 50 ms timeout therefore supports both types, including later replacements.
+
 ### `hub` flags
 
 Runtime/deploy settings are command-line flags, not inventory data:
@@ -138,6 +144,8 @@ omitted when the inventory contains exactly one node.
 
 ### USB access
 
+#### MCP2210
+
 The MCP2210 dongle appears as a `/dev/hidraw*` node that is root-only by
 default, so the `hub` would otherwise need `sudo`. Install the udev rule shipped
 with the dongle hardware design — [`../../dongle/mcp2210/99-bleriot-mcp2210.rules`](../../dongle/mcp2210/99-bleriot-mcp2210.rules) —
@@ -152,6 +160,23 @@ sudo udevadm trigger --subsystem-match=hidraw --action=change
 Re-plug the dongle if it was already connected, and make sure your user is in
 the `plugdev` group (`id` should list it; otherwise `sudo usermod -aG plugdev
 $USER` and re-login). The rule matches the MCP2210 by its USB ID `04d8:00de`.
+
+#### PY32F403
+
+The PY32 dongle uses `/dev/bus/usb` and the Linux USB device filesystem.
+It does not use hidraw, HID reports, cgo, or libusb.
+Install its [udev rule](../../dongle/py32f403/99-bleriot-py32.rules):
+
+```sh
+sudo cp ../../dongle/py32f403/99-bleriot-py32.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb --action=change
+```
+
+The rule matches VID/PID `1209:7071` and product `BleRiot PY32F403`.
+After installing the rule, replug the dongle.
+The local desktop user and members of `plugdev` receive access.
+See the [dongle guide](../../dongle/py32f403/README.md) for firmware and validation steps.
 
 ---
 

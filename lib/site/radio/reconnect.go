@@ -24,10 +24,9 @@ const DefaultReconnectBackoff = 2 * time.Second
 // with a stable identity, so the engine holds one radio per channel regardless
 // of the physical device being unplugged and replugged.
 //
-// The reply guard (lib/README.md §6) is fixed at construction: it depends only on
-// the channel's spreading factor, not the hardware, so the engine can validate
-// and use it before any device is present. This lets the hub start with every
-// dongle disconnected.
+// The construction-time guard bounds every supported device. While connected,
+// ReplyGuard reports the live device's guard. SendWithGuard rejects a replacement
+// that needs more time than the request permits.
 //
 // A disconnect is detected from a Send or Receive failure. The failed device is
 // closed and the supervisor reopens it; Receive simply yields no packets while
@@ -40,7 +39,8 @@ type Reconnecting struct {
 	backoff time.Duration
 	log     *slog.Logger
 
-	wake chan struct{} // buffered(1): nudges the supervisor to reopen after a drop
+	wake  chan struct{} // buffered(1): nudges the supervisor to reopen after a drop
+	ready chan struct{}
 
 	mu     sync.Mutex
 	cur    Dongle // the live device, or nil while offline
@@ -139,7 +139,7 @@ func (r *Reconnecting) closedState() bool {
 
 // NewReconnecting creates a Reconnecting dongle and starts its supervisor, which
 // keeps a device connected until ctx is cancelled or Close is called. open is
-// called to (re)open the physical device; guard is the device's reply turnaround
+// called to (re)open the physical device; guard bounds every supported device's reply turnaround
 // (lib/README.md §6); backoff is the wait between reconnection attempts (defaults
 // to DefaultReconnectBackoff). A nil logger falls back to slog.Default.
 func NewReconnecting(ctx context.Context, open func() (Dongle, error), guard, backoff time.Duration, log *slog.Logger) *Reconnecting {
@@ -155,19 +155,38 @@ func NewReconnecting(ctx context.Context, open func() (Dongle, error), guard, ba
 		backoff: backoff,
 		log:     log,
 		wake:    make(chan struct{}, 1),
+		ready:   make(chan struct{}, 1),
 	}
 	r.stateSince.Store(time.Now().Unix())
 	go r.supervise(ctx)
 	return r
 }
 
-// ReplyGuard reports the reply turnaround guard (lib/README.md §6), known up front
-// from the channel's spreading factor and independent of the live device.
-func (r *Reconnecting) ReplyGuard() time.Duration { return r.guard }
+func (r *Reconnecting) ReplyGuard() time.Duration {
+	r.mu.Lock()
+	d := r.cur
+	r.mu.Unlock()
+	if d != nil {
+		return d.ReplyGuard()
+	}
+	return r.guard
+}
+
+func (r *Reconnecting) ReceiveReady() <-chan struct{} { return r.ready }
+
+func (r *Reconnecting) MaxReplyGuard() time.Duration { return r.guard }
 
 // Send transmits via the live device, or reports ErrOffline when none is
 // connected. A send failure drops the device so the supervisor reopens it.
 func (r *Reconnecting) Send(dst [4]byte, payload []byte) error {
+	return r.send(dst, payload, r.guard)
+}
+
+func (r *Reconnecting) SendWithGuard(dst [4]byte, payload []byte, guard time.Duration) error {
+	return r.send(dst, payload, guard)
+}
+
+func (r *Reconnecting) send(dst [4]byte, payload []byte, guard time.Duration) error {
 	r.mu.Lock()
 	d := r.cur
 	r.mu.Unlock()
@@ -176,6 +195,10 @@ func (r *Reconnecting) Send(dst [4]byte, payload []byte) error {
 		r.txErr.Add(1)
 		r.txOffline.Add(1)
 		return ErrOffline
+	}
+	if d.ReplyGuard() > guard {
+		r.txErr.Add(1)
+		return ErrGuardChanged
 	}
 	if err := d.Send(dst, payload); err != nil {
 		r.txErr.Add(1)
@@ -279,17 +302,26 @@ func (r *Reconnecting) supervise(ctx context.Context) {
 	for {
 		r.mu.Lock()
 		closed := r.closed
-		connected := r.cur != nil
+		d := r.cur
 		r.mu.Unlock()
 		if closed {
 			return
 		}
-		if connected {
+		if d != nil {
+			var ready <-chan struct{}
+			if notifier, ok := d.(ReceiveNotifier); ok {
+				ready = notifier.ReceiveReady()
+			}
 			// Healthy: sleep until a drop nudges us (or shutdown).
 			select {
 			case <-ctx.Done():
 				return
 			case <-r.wake:
+			case <-ready:
+				select {
+				case r.ready <- struct{}{}:
+				default:
+				}
 			}
 			continue
 		}
@@ -297,7 +329,11 @@ func (r *Reconnecting) supervise(ctx context.Context) {
 		now := time.Now().Unix()
 		r.openAttempts.Add(1)
 		r.lastOpenAttempt.Store(now)
-		d, err := r.open()
+		opened, err := r.open()
+		d = opened
+		if err == nil && (d.ReplyGuard() < 0 || d.ReplyGuard() > r.guard) {
+			err = errors.Join(errors.New("radio: dongle exceeds configured reply guard"), d.Close())
+		}
 		if err != nil {
 			r.openFailures.Add(1)
 			r.lastOpenFailure.Store(time.Now().Unix())

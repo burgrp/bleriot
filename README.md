@@ -22,9 +22,9 @@ Linux hub: lib/site
   - one polling scheduler per RF channel
   - retries, liveness, Registry publication, diagnostics
        |
-       | USB HID
+       | USB HID or native USB bulk
        v
-MCP2210 --SPI-- PAN211x radio   one passive dongle per active channel
+MCP2210 or PY32F403 --SPI-- PAN211x radio   one dongle per active channel
        |
        | BLE-compatible raw RF framing (S8 ~125 kbps / S2 ~500 kbps)
        v
@@ -39,6 +39,12 @@ concurrently.
 The [MCP2210 dongle](dongle/mcp2210) is a passive USB-to-SPI bridge driving a
 PAN211x. It has no microcontroller, firmware, keys, or protocol state. All
 protocol and scheduling logic runs on the Linux host.
+
+The [PY32F403 dongle](dongle/py32f403) runs radio operations in TinyGo firmware.
+It exchanges complete RF packets through native USB bulk endpoints.
+The host retains protocol state and keys.
+Its initial reply guard is 1 ms instead of the MCP2210's 20 ms.
+Physical USB and RF performance still require hardware validation.
 
 ## Protocol Summary
 
@@ -68,7 +74,7 @@ for packet fields, pacing, retry, and register semantics.
 | [lib/site](lib/site) | Linux host engine, polling bridge, diagnostics, CLI, and radio drivers. |
 | [example/bob](example/bob) | Reference device type, TinyGo firmware, and inventory-driven host executable. |
 | [dongle/mcp2210](dongle/mcp2210) | Passive MCP2210/PAN211x dongle hardware and Linux udev rule. |
-| [dongle/py32f403](dongle/py32f403) | Smart-dongle hardware design. |
+| [dongle/py32f403](dongle/py32f403) | PY32F403 hardware, TinyGo firmware, USB protocol, and setup. |
 | [bob](bob) | Reference node PCB. |
 | [sub/hw-kicad](sub/hw-kicad) | Shared KiCad symbols and footprints. |
 
@@ -86,9 +92,9 @@ cd example/bob
 go run ./cmd/dev hub --registry http://localhost:8080 --sweep-interval 1s
 ```
 
-The hub discovers MCP2210 dongles and assigns them to inventory channels. It
+The hub discovers PY32 and MCP2210 dongles and assigns them to inventory channels. It
 starts with no dongle attached and brings channels online as dongles appear.
-Install the shipped udev rule first so the hub can use `/dev/hidraw*` without
+Install the shipped udev rules first so the hub can use USB devices without
 root; see [USB access](lib/site/README.md#usb-access).
 
 Useful optional flags include `--timeout 50ms`, `--retries 3`,
@@ -125,3 +131,11 @@ seconds without a packet.
   Registry behavior, USB access, and diagnostics.
 - [Diagnostic metrics](lib/site/DIAGNOSTICS.md): schema 10 catalog, accounting
   rules, and Prometheus examples.
+- [PY32F403 dongle](dongle/py32f403/README.md): hardware, USB framing, firmware,
+  flashing, and performance verification.
+
+## Licenses
+
+Software uses the [MIT license](LICENSE).
+Hardware designs use [Creative Commons Attribution-ShareAlike 4.0](LICENSE-HARDWARE).
+Third-party dependencies retain their original licenses.

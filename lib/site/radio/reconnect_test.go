@@ -214,6 +214,54 @@ func TestReconnecting_ReopensAfterReceiveFailure(t *testing.T) {
 	})
 }
 
+type timedDongle struct {
+	*fakeDongle
+	guard time.Duration
+}
+
+func (d *timedDongle) ReplyGuard() time.Duration { return d.guard }
+
+func TestReplacementCannotTransmitWithStaleGuard(t *testing.T) {
+	fast := &timedDongle{fakeDongle: &fakeDongle{}, guard: time.Millisecond}
+	slow := &timedDongle{fakeDongle: &fakeDongle{}, guard: 20 * time.Millisecond}
+	r := &Reconnecting{cur: fast, guard: slow.guard}
+	guard := r.ReplyGuard()
+	r.cur = slow
+	if err := r.SendWithGuard([4]byte{}, nil, guard); !errors.Is(err, ErrGuardChanged) {
+		t.Fatalf("stale guard Send = %v", err)
+	}
+	if slow.sendN != 0 {
+		t.Fatal("replacement transmitted with the previous device's short guard")
+	}
+	if err := r.SendWithGuard([4]byte{}, nil, r.ReplyGuard()); err != nil || slow.sendN != 1 {
+		t.Fatalf("current guard Send = %v, sends %d", err, slow.sendN)
+	}
+}
+
+type notifyingDongle struct {
+	*fakeDongle
+	ready chan struct{}
+}
+
+func (d *notifyingDongle) ReceiveReady() <-chan struct{} { return d.ready }
+
+func TestReconnectingForwardsPacketNotification(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := &notifyingDongle{fakeDongle: &fakeDongle{rx: true}, ready: make(chan struct{}, 1)}
+	d.ready <- struct{}{}
+	r := NewReconnecting(ctx, func() (Dongle, error) { return d, nil }, 0, time.Millisecond, quietLogger())
+	defer r.Close()
+	select {
+	case <-r.ReceiveReady():
+	case <-time.After(time.Second):
+		t.Fatal("physical packet notification was lost")
+	}
+	if n, ok := r.Receive(make([]byte, 13)); !ok || n != 13 {
+		t.Fatalf("notified Receive = %d, %v", n, ok)
+	}
+}
+
 func TestReconnecting_CloseStopsSupervisor(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -223,6 +271,7 @@ func TestReconnecting_CloseStopsSupervisor(t *testing.T) {
 		dev = &fakeDongle{}
 		return dev, nil
 	}
+
 	r := NewReconnecting(ctx, open, 0, 5*time.Millisecond, quietLogger())
 	waitFor(t, func() bool { return r.Send([4]byte{}, nil) == nil })
 

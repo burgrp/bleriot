@@ -36,6 +36,10 @@ type Radio interface {
 	ReplyGuard() time.Duration
 }
 
+type guardedRadio interface {
+	SendWithGuard(dst [node.AddrLen]byte, payload []byte, guard time.Duration) error
+}
+
 // Update is a register value returned by Get.
 type Update struct {
 	Value int32
@@ -126,7 +130,11 @@ func New(opts Options) *Engine {
 
 // AddRadio registers or replaces the one half-duplex radio for channel.
 func (e *Engine) AddRadio(_ context.Context, channel uint8, r Radio) error {
-	if guard := r.ReplyGuard(); guard+minReplyHeadroom > e.timeout {
+	guard := r.ReplyGuard()
+	if bounded, ok := r.(interface{ MaxReplyGuard() time.Duration }); ok {
+		guard = bounded.MaxReplyGuard()
+	}
+	if guard+minReplyHeadroom > e.timeout {
 		return fmt.Errorf("%w: guard %v + headroom %v exceeds timeout %v on channel %d",
 			ErrGuardTooLarge, guard, minReplyHeadroom, e.timeout, channel)
 	}
@@ -214,15 +222,14 @@ func (e *Engine) transact(ctx context.Context, operation TransactionOperation, a
 	if typ == protocol.TypeSET {
 		want = protocol.TypeACK
 	}
-	flags = protocol.FlagsWithGuard(flags, guardMillis(r.ReplyGuard()))
 	var packet [PacketLen]byte
-	ns.codec.Encode(packet[:], e.hubAddr, typ, flags, reg, value)
 
 	sent := false
+	var drainGuard time.Duration
 	for attempt := 0; attempt <= e.retries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			if sent {
-				e.drain(r)
+				e.drain(r, drainGuard)
 			}
 			nm.recordOutcome(operation, TransactionCanceled)
 			return Update{}, err
@@ -232,21 +239,35 @@ func (e *Engine) transact(ctx context.Context, operation TransactionOperation, a
 		} else {
 			nm.transactions[operation].attemptRetry.Add(1)
 		}
-		if err := r.Send(addr, packet[:]); err != nil {
+		guard := r.ReplyGuard()
+		attemptFlags := protocol.FlagsWithGuard(flags, guardMillis(guard))
+		ns.codec.Encode(packet[:], e.hubAddr, typ, attemptFlags, reg, value)
+		var sendErr error
+		if guard+minReplyHeadroom > e.timeout {
+			sendErr = fmt.Errorf("%w: guard %v exceeds timeout %v", ErrGuardTooLarge, guard, e.timeout)
+		} else if guarded, ok := r.(guardedRadio); ok {
+			sendErr = guarded.SendWithGuard(addr, packet[:], time.Duration(protocol.GuardMillis(attemptFlags))*time.Millisecond)
+		} else {
+			sendErr = r.Send(addr, packet[:])
+		}
+		if sendErr != nil {
 			nm.transactions[operation].attemptSendError.Add(1)
 			nm.recordOutcome(operation, TransactionSendError)
 			nm.packet.txError.Add(1)
 			if sent {
-				e.drain(r)
+				e.drain(r, drainGuard)
 			}
-			return Update{}, fmt.Errorf("engine: send: %w", err)
+			return Update{}, fmt.Errorf("engine: send: %w", sendErr)
 		}
 		sent = true
+		if guard > drainGuard {
+			drainGuard = guard
+		}
 		nm.packet.txSuccess.Add(1)
 
 		update, matched, err := e.waitForReply(ctx, r, addr, reg, want)
 		if err != nil {
-			e.drain(r)
+			e.drain(r, drainGuard)
 			nm.recordOutcome(operation, TransactionCanceled)
 			return Update{}, err
 		}
@@ -258,14 +279,14 @@ func (e *Engine) transact(ctx context.Context, operation TransactionOperation, a
 			nm.recordOutcome(operation, outcome)
 			nm.recordSuccessLatency(operation, time.Since(started))
 			if attempt > 0 {
-				e.drain(r)
+				e.drain(r, drainGuard)
 			}
 			return update, nil
 		}
 		nm.transactions[operation].attemptTimeout.Add(1)
 	}
 
-	e.drain(r)
+	e.drain(r, drainGuard)
 	if err := ctx.Err(); err != nil {
 		nm.recordOutcome(operation, TransactionCanceled)
 		return Update{}, err
@@ -299,9 +320,9 @@ func (e *Engine) waitForReply(ctx context.Context, r Radio, addr [node.AddrLen]b
 // the latest valid turnaround; timeoutQuarantine covers host receive latency.
 // Caller cancellation cannot release the tokenless lane while such a response
 // may still arrive.
-func (e *Engine) drain(r Radio) {
+func (e *Engine) drain(r Radio, guard time.Duration) {
 	interval := timeoutQuarantine
-	if radioWindow := r.ReplyGuard() + minReplyHeadroom; radioWindow > interval {
+	if radioWindow := guard + minReplyHeadroom; radioWindow > interval {
 		interval = radioWindow
 	}
 	timer := time.NewTimer(interval)

@@ -218,7 +218,8 @@ decode failures are rejected.
 RF delivery is best effort; the host provides bounded request retransmission:
 
 1. Send the request and wait one per-attempt timeout for a matching response.
-2. If the wait expires, retransmit the identical request and wait again.
+2. If the wait expires, retransmit the same operation and wait again. Update the
+   reply guard if the assigned dongle changed.
 3. After all attempts expire, retain channel ownership for a bounded response
   drain, consuming late responses, then return a timeout.
 
@@ -230,12 +231,16 @@ one request may have produced a valid reply. Cancellation before any successful
 send returns immediately; cancellation after a successful send also drains
 before release. Caller cancellation cannot abort a required drain.
 
-The assigned radio reports its reply guard. The host encodes its whole-millisecond
-value, clamped to 127 ms, on every request. Registering a radio fails when its
-guard plus 10 ms of minimum reply headroom exceeds the configured timeout.
-The drain interval is the larger of 10 ms and the radio guard plus that 10 ms
-headroom, so it covers both host receive latency and the latest valid node
-turnaround while remaining bounded by the configured timeout.
+The host uses the live device's reply guard on each attempt.
+It encodes whole milliseconds and clamps the value to 127 ms.
+A supervised channel reports its maximum supported guard during registration.
+Registration fails when that guard plus 10 ms of reply headroom exceeds the timeout.
+A replacement cannot transmit a request whose encoded guard is too short.
+
+The drain interval uses the largest transmitted guard plus 10 ms of headroom.
+It is at least 10 ms.
+It covers host receive latency and the latest valid node turnaround.
+The configured timeout bounds this interval.
 
 Because retries repeat an absolute `SET`, acknowledgment loss cannot turn a
 write into a relative operation. A response arriving during the drain cannot

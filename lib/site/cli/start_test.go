@@ -323,6 +323,36 @@ func TestClaimedDonglePreservesReceiveError(t *testing.T) {
 	}
 }
 
+type notifyingStub struct {
+	stubDongle
+	ready chan struct{}
+}
+
+func (d notifyingStub) ReceiveReady() <-chan struct{} { return d.ready }
+
+func TestAssignedDongleForwardsReceiveNotification(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{}, 1)
+	ready <- struct{}{}
+	assigner := newDongleAssigner([]dongleType{{
+		scheme:   "fake",
+		discover: func() ([]string, error) { return []string{"A"}, nil },
+		open: func(string, uint8, config.SpreadFactor, [node.AddrLen]byte) (radio.Dongle, error) {
+			return notifyingStub{ready: ready}, nil
+		},
+	}})
+	r := radio.NewReconnecting(ctx, func() (radio.Dongle, error) {
+		return assigner.claim(37, config.SpreadFactorS8, [4]byte{1})
+	}, time.Millisecond, time.Millisecond, slog.Default())
+	defer r.Close()
+	select {
+	case <-r.ReceiveReady():
+	case <-time.After(time.Second):
+		t.Fatal("assignment wrapper lost the packet notification")
+	}
+}
+
 // withFakeDongleType swaps dongleTypes for a single fake type whose discover
 // returns the given selectors, restoring the original afterwards.
 func withFakeDongleType(t *testing.T, selectors []string) {
@@ -437,6 +467,21 @@ func TestDongleAssignerSkipsFailedSelector(t *testing.T) {
 
 // TestDongleAssignerEmpty verifies an empty pool yields errNoFreeDongle (the
 // signal the supervisor retries on), not a hard failure.
+func TestDongleAssignerPreservesOpenFailures(t *testing.T) {
+	want := errors.New("incompatible firmware")
+	assigner := newDongleAssigner([]dongleType{{
+		scheme:   "py32",
+		discover: func() ([]string, error) { return []string{"A"}, nil },
+		open: func(string, uint8, config.SpreadFactor, [node.AddrLen]byte) (radio.Dongle, error) {
+			return nil, want
+		},
+	}})
+	_, err := assigner.claim(37, config.SpreadFactorS8, [4]byte{1})
+	if !errors.Is(err, want) || !errors.Is(err, errNoFreeDongle) {
+		t.Fatalf("open failures = %v", err)
+	}
+}
+
 func TestDongleAssignerEmpty(t *testing.T) {
 	withFakeDongleType(t, nil)
 	a := newDongleAssigner(dongleTypes)

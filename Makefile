@@ -5,7 +5,7 @@
 # need special handling (e.g. hardware-in-the-loop tests).
 
 # USB radio dongle selectors used by the two-dongle functional tests. Each is a
-# "scheme:selector" pair: "mcp2210:" plus a USB serial. These tests bypass the
+# "scheme:selector" pair: "mcp2210:" or "py32:" plus a USB serial. These tests bypass the
 # hub command's dynamic discovery: one dongle directly runs the hub radio and
 # the other directly emulates a node, so their test roles are intentionally
 # fixed.
@@ -33,6 +33,7 @@ bench:
 test:
 	cd lib && go test ./node ./shared/... ./site/...
 	cd example/bob && go test ./...
+	cd dongle/py32f403/firmware && go test ./...
 
 .PHONY: functest bench test
 

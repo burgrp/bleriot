@@ -1,0 +1,226 @@
+# PY32F403 USB RF dongle
+
+This dongle uses native USB bulk transfers to control a PAN2110 radio.
+The TinyGo firmware runs all radio register operations on the PY32F403.
+The host sends and receives complete BleRiot packets.
+
+The dongle does not store node keys or interpret encrypted register operations.
+The Go host retains inventory, encryption, transaction ownership, retries, and
+Registry integration.
+
+## Hardware
+
+The [schematic](board/dongle-py32f403.kicad_sch) defines these connections:
+
+| Function | MCU pin | Connection |
+|---|---|---|
+| Radio chip select | PA4 | PAN2110 CSN; active low. |
+| Radio clock | PA5 | PAN2110 SCK. |
+| Radio data | PA6 | PAN2110 bidirectional DATA. PA7 is not connected. |
+| USB D- | PA11 | USB connector D-. |
+| USB D+ | PA12 | USB connector D+. |
+| Green LED | PB6 | Receive activity; active high. |
+| Red LED | PB7 | Transmit activity or error; active high. |
+| SWD data | PA13 | Debug connector DIO. |
+| SWD clock | PA14 | Debug connector CLK. |
+
+The MCU uses the 12 MHz crystal Y2. The radio uses the 16 MHz crystal Y1.
+The board target runs the MCU at 72 MHz and supplies a 48 MHz USB clock.
+USB operates at full speed, 12 Mb/s. This is not USB high speed.
+
+The firmware uses the existing three-wire bit-bang SPI driver.
+It releases DATA before the last falling clock edge of a read command.
+The schematic connects DATA to PA6, not the hardware SPI MOSI pin PA7.
+The firmware polls the radio locally because no radio interrupt pin is connected.
+
+The schematic identifies the MCU as `PY32F403C1xT6`.
+The default target reserves 128 KiB flash and 64 KiB RAM.
+These limits fit the C1B, C1C, and C1D variants.
+Before changing the target or flash settings, confirm the fitted variant.
+
+BOOT0 is unconnected in the current schematic.
+Verify boot selection on the fitted board.
+The debug connector has no reset pin.
+
+Primary references:
+
+- PY32F403 Datasheet Rev1.3: Table 1-1, USB section 2.26, Table 3-3,
+  memory Table 4-1, and ordering section 7.
+- PY32F403 Reference Manual v1.2: clock chapter 5 and USB chapter 23.
+- PAN211x Reference Manual v1.6: three-wire SPI timing.
+
+## Transport design
+
+The device exposes interface 0 with class `0xff`, subclass `0x42`, and protocol 1.
+Bulk OUT endpoint `0x01` accepts commands.
+Bulk IN endpoint `0x82` returns command completions and received packets.
+Both endpoints have a maximum packet size of 64 bytes.
+
+The USB peripheral shares a FIFO between directions of each physical endpoint.
+The two bulk directions therefore use different endpoint numbers.
+The firmware retains an OUT packet until its command completes.
+USB NAK supplies backpressure while the MCU processes the command.
+
+Each transmit uses one bulk OUT command and one completion.
+The MCU waits for RF transmission, switches the radio back to RX, then reports
+completion. Received packets arrive as asynchronous bulk IN events.
+The host does not poll radio registers through USB.
+Receive notifications wake the host adapter without waiting for its polling timer.
+
+The advertised reply guard is 1 ms.
+The MCP2210 driver retains its 20 ms guard.
+The host selects the live dongle's guard on each attempt.
+It rejects a replacement that needs more time than the encoded request permits.
+Channel registration still validates the maximum supported guard.
+
+Hardware tests must confirm that 1 ms covers the MCU's TX-to-RX switch.
+This value is a conservative initial setting, not a measured performance result.
+
+## USB identifiers
+
+The requested identifiers are VID `0x1209` and PID `0x7071`.
+The pid.codes owner is `drake.cz`, Drake Consulting s.r.o.
+Allocation is pending until pid.codes accepts the registration request.
+Do not distribute devices before approval.
+PID 7070 remains assigned to the separate USB-to-I2C bridge.
+
+The product string is `BleRiot PY32F403`.
+The serial string contains the MCU's 96-bit unique ID as 24 hexadecimal characters.
+The host checks the identifiers, product, interface, endpoint layout, and protocol
+handshake before configuring the radio.
+
+## Packet format
+
+Each USB packet contains exactly one frame. Frames are not padded.
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 2 | Magic: ASCII `BR`. |
+| 2 | 1 | Protocol version: 1. |
+| 3 | 1 | Command or event kind. |
+| 4 | 2 | Sequence number, little-endian. |
+| 6 | 1 | Payload length, 0 through 56. |
+| 7 | 1 | Status. Requests use 0. |
+| 8 | 0..56 | Payload. |
+
+Command sequences are nonzero. Completion kinds equal the request kind OR `0x80`.
+Events use sequence 0. The host starts each connection with a random sequence.
+It matches completions by both sequence and kind.
+
+| Kind | Value | Request payload | Successful response |
+|---|---:|---|---|
+| HELLO | `0x01` | Empty. | `PY32`, packet length 13, guard milliseconds 1: six bytes. |
+| CONFIGURE | `0x02` | Channel, spreading factor, four-byte receive address: six bytes. | Empty. |
+| TRANSMIT | `0x03` | Four-byte destination plus 13-byte RF packet: 17 bytes. | Empty, after RX is ready. |
+| RECEIVED | `0x40` | Device event: 13-byte RF packet. | Not applicable. |
+| FAULT | `0x41` | Device event: empty payload and nonzero status. | Not applicable. |
+
+Channels are 0 through 83. Spreading factors are 0 for S8 and 1 for S2.
+Receive addresses must be nonzero.
+
+| Status | Meaning |
+|---:|---|
+| 0 | Success. |
+| 1 | Invalid command. |
+| 2 | Radio failure. |
+| 3 | Radio not configured. |
+| 4 | Receive queue overflow. |
+| 5 | Unsupported protocol version. |
+
+A malformed frame produces a FAULT event.
+A failed radio operation stops traffic until CONFIGURE succeeds.
+Queue overflow is an explicit fault, not a silent packet drop.
+
+HELLO starts a new radio session.
+CONFIGURE clears queued receive events and runs radio initialization.
+USB reset or reconfiguration invalidates queued work through a generation counter.
+A reset during radio calibration cannot send a completion into the next session.
+
+The shared [codec](../../lib/shared/dongle/protocol.go) defines the wire format.
+
+## Build and flash
+
+Use a TinyGo compiler with the `bleriot-py32f403` target.
+The target and native USB driver are in the
+[TinyGo support branch](https://github.com/burgrp/tinygo/tree/feat/py32f403-usb).
+Keep `TINYGOROOT` pointed at that checkout.
+
+From the repository root, run:
+
+```sh
+cd dongle/py32f403/firmware
+make test
+make build
+```
+
+The build writes `image.elf` and reports flash and RAM use.
+The board target uses no scheduler and a leaking heap.
+The compiled steady-state TX/RX path has no reported heap allocations.
+Driver and USB initialization allocate once.
+Do not add per-packet allocations without changing that memory policy.
+
+The runtime reserves TIM2 for microsecond timing.
+Do not mask interrupts for 65.536 ms or longer.
+
+Before flashing, connect a compatible SWD probe.
+Install the vendor pack:
+
+```sh
+pyocd pack install PY32F403
+make flash
+```
+
+The default pyOCD target is `py32f403xb`.
+Select `PYOC_TARGET` explicitly if the fitted device requires another target.
+Flashing has not been tested on the physical board.
+
+## Host access and verification
+
+Install the [udev rule](99-bleriot-py32.rules):
+
+```sh
+sudo cp dongle/py32f403/99-bleriot-py32.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb --action=change
+```
+
+These commands assume the repository root.
+After installing the rule, replug the dongle.
+The hub automatically discovers PY32 dongles and prefers them to MCP2210 dongles.
+Each dongle serves one inventory channel.
+
+For two-dongle RF tests, replace the sample serials with the actual serials:
+
+```sh
+make functest DONGLE_HUB=py32:SERIAL_1 DONGLE_NODE=py32:SERIAL_2
+make bench DONGLE_HUB=py32:SERIAL_1 DONGLE_NODE=py32:SERIAL_2
+```
+
+The tests cover S8 and S2. Mixed PY32/MCP2210 pairs are also supported.
+
+Required hardware checks:
+
+1. Confirm the fitted MCU.
+2. Verify clock startup and USB attachment.
+3. Verify the `1209:7071` descriptors and both bulk endpoints.
+4. Confirm TX-to-RX turnaround remains below the advertised 1 ms guard.
+5. Compare GET/SET latency with MCP2210 under the same RF conditions.
+6. Test unplug/replug.
+7. Test USB reset during calibration.
+8. Test endpoint halt recovery.
+9. Run sustained traffic.
+10. Check queue faults, retries, and memory use.
+
+No physical dongle was connected during software validation.
+USB attachment, clock accuracy, RF operation, and measured latency remain unverified.
+The checked Puya documents do not specify the D+ attach pull-up.
+Puya's [starter kit (STK) example](https://github.com/OpenPuya/PY32F4xx_Firmware/blob/982757404a416dd1e0fde921750d61167aed09ee/Projects/PY32F403-STK/Applications/USB_Device/USBD_Virtual_COM_Port/Src/main.c#L72-L83)
+enables USB clocks without configuring a pull-up.
+Its board schematic was not available, so an external STK pull-up cannot be excluded.
+Do not add an undocumented PHY write or assume that a GPIO pull-up is sufficient.
+
+## Licenses
+
+Firmware and host software use the [MIT license](../../LICENSE).
+Hardware designs use [CC-BY-SA-4.0](../../LICENSE-HARDWARE).
+Third-party dependencies retain their original licenses.

@@ -1,13 +1,11 @@
 // Package radio adapts an RF dongle to the BleRiot hub and node radio
 // interfaces. It is transport-agnostic: a Dongle is any single-channel RF
-// endpoint that can Send and Receive whole packets. The MCP2210 + PAN211x
-// USB-to-SPI bridge (subpackage mcpdongle) is one implementation; a smart
-// MCU-resident dongle speaking a framed USB protocol would be another, slotting
-// in with no change to the engine, the node runtime, or this package.
+// endpoint that can Send and Receive whole packets.
 package radio
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/burgrp/bleriot/lib/shared/protocol"
@@ -48,6 +46,19 @@ type ReceiveErrorDongle interface {
 	ReceiveWithError(buf []byte) (n int, ok bool, err error)
 }
 
+// ReceiveNotifier wakes the receive loop when a packet or transport error arrives.
+// A nil channel leaves the polling fallback active.
+type ReceiveNotifier interface {
+	ReceiveReady() <-chan struct{}
+}
+
+// GuardedDongle checks the encoded guard against the device used for Send.
+type GuardedDongle interface {
+	SendWithGuard(dst [4]byte, payload []byte, guard time.Duration) error
+}
+
+var ErrGuardChanged = errors.New("radio: replacement dongle needs a longer reply guard")
+
 // Radio adapts a Dongle to the hub engine's Radio interface (Send / Received):
 // it runs a receive loop that polls the dongle and forwards each complete packet
 // on a channel.
@@ -75,9 +86,26 @@ func (r *Radio) Send(dst [4]byte, payload []byte) error {
 	return r.d.Send(dst, payload)
 }
 
+func (r *Radio) SendWithGuard(dst [4]byte, payload []byte, guard time.Duration) error {
+	if d, ok := r.d.(GuardedDongle); ok {
+		return d.SendWithGuard(dst, payload, guard)
+	}
+	if r.d.ReplyGuard() > guard {
+		return ErrGuardChanged
+	}
+	return r.d.Send(dst, payload)
+}
+
 // ReplyGuard reports the dongle's reply turnaround guard (lib/README.md §6),
 // forwarded to the engine so it can ask nodes to defer their replies accordingly.
 func (r *Radio) ReplyGuard() time.Duration { return r.d.ReplyGuard() }
+
+func (r *Radio) MaxReplyGuard() time.Duration {
+	if d, ok := r.d.(interface{ MaxReplyGuard() time.Duration }); ok {
+		return d.MaxReplyGuard()
+	}
+	return r.d.ReplyGuard()
+}
 
 // Received returns the channel of inbound packets. It is closed once ctx (passed
 // to New) is cancelled.
@@ -101,14 +129,32 @@ func (r *Radio) recvLoop(ctx context.Context) {
 	defer r.d.Close()
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	var ready <-chan struct{}
+	if d, ok := r.d.(ReceiveNotifier); ok {
+		ready = d.ReceiveReady()
+	}
 	buf := make([]byte, protocol.PacketLen)
 	for {
+		notified := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-ready:
+			notified = true
+		}
+		for {
+			if ctx.Err() != nil {
+				return
+			}
 			n, ok := r.d.Receive(buf)
-			if !ok || n != protocol.PacketLen {
+			if !ok {
+				break
+			}
+			if n != protocol.PacketLen {
+				if !notified {
+					break
+				}
 				continue
 			}
 			var pkt [protocol.PacketLen]byte
@@ -117,6 +163,9 @@ func (r *Radio) recvLoop(ctx context.Context) {
 			case r.in <- pkt:
 			case <-ctx.Done():
 				return
+			}
+			if !notified {
+				break
 			}
 		}
 	}

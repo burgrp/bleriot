@@ -18,11 +18,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/burgrp/bleriot/lib/shared/config"
+	"github.com/burgrp/bleriot/lib/shared/dongle"
 	"github.com/burgrp/bleriot/lib/shared/inventory"
 	"github.com/burgrp/bleriot/lib/site/bridge"
 	"github.com/burgrp/bleriot/lib/site/engine"
 	"github.com/burgrp/bleriot/lib/site/mcp2210"
 	"github.com/burgrp/bleriot/lib/site/node"
+	"github.com/burgrp/bleriot/lib/site/py32dongle"
 	"github.com/burgrp/bleriot/lib/site/radio"
 	"github.com/burgrp/bleriot/lib/site/radio/mcpdongle"
 
@@ -49,10 +51,10 @@ func newHubCmd(inv inventory.Inventory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "hub",
 		Short: "Bridge the inventory's RF nodes to the Registry",
-		Long: "Run the BleRiot host hub: discover the connected USB radio dongles " +
-			"(each an MCP2210 USB-to-SPI bridge driving a single PAN211x radio), assign " +
-			"them automatically to the RF channels enabled inventory nodes use, and bridge " +
-			"those nodes to the external Registry service. Disabled nodes remain available to node commands.",
+		Long: "Run the BleRiot host hub. The hub discovers connected PY32 and MCP2210 USB radio dongles. " +
+			"It assigns them to RF channels used by enabled inventory nodes. " +
+			"It bridges those nodes to the external Registry service. " +
+			"Disabled nodes remain available to node commands.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runHub(cmd.Context(), inv, o, slog.Default())
@@ -182,8 +184,15 @@ type dongleType struct {
 // devices across all of them and assigns them to channels. To support a new
 // dongle, add an entry here; nothing else changes.
 var dongleTypes = []dongleType{
+	{scheme: "py32", discover: py32dongle.Discover, open: openPY32, guard: py32Guard},
 	{scheme: "mcp2210", discover: mcp2210.Discover, open: openMCP2210, guard: mcp2210Guard},
 }
+
+func openPY32(selector string, channel uint8, spreadFactor config.SpreadFactor, hubAddr [node.AddrLen]byte) (radio.Dongle, error) {
+	return py32dongle.Open(selector, channel, spreadFactor, hubAddr)
+}
+
+func py32Guard(config.SpreadFactor) time.Duration { return dongle.ReplyGuard }
 
 // openMCP2210 opens an MCP2210 USB-to-SPI bridge by selector and brings up its
 // PAN211x radio on the given channel and spreading factor.
@@ -231,12 +240,16 @@ var errNoFreeDongle = errors.New("no unassigned radio dongle connected")
 // connected).
 func (a *dongleAssigner) claim(channel uint8, sf config.SpreadFactor, hubAddr [node.AddrLen]byte) (radio.Dongle, error) {
 	failed := make(map[string]bool)
+	var openErrors []error
 	for {
 		dt, sel, key, ok, err := a.reserve(failed)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
+			if len(openErrors) > 0 {
+				return nil, errors.Join(append([]error{errNoFreeDongle}, openErrors...)...)
+			}
 			return nil, errNoFreeDongle
 		}
 		d, err := dt.open(sel, channel, sf, hubAddr)
@@ -246,6 +259,8 @@ func (a *dongleAssigner) claim(channel uint8, sf config.SpreadFactor, hubAddr [n
 			// return offline so the reconnect supervisor supplies the backoff.
 			a.unclaim(key)
 			failed[key] = true
+			openErrors = append(openErrors, fmt.Errorf("%s: %w", key, err))
+			slog.Debug("radio dongle open failed; trying another device", "dongle", key, "err", err)
 			continue
 		}
 		return &claimedDongle{Dongle: d, release: func() { a.unclaim(key) }}, nil
@@ -301,6 +316,13 @@ func (c *claimedDongle) ReceiveWithError(buf []byte) (int, bool, error) {
 	return n, received, nil
 }
 
+func (c *claimedDongle) ReceiveReady() <-chan struct{} {
+	if d, ok := c.Dongle.(radio.ReceiveNotifier); ok {
+		return d.ReceiveReady()
+	}
+	return nil
+}
+
 func (c *claimedDongle) Close() error {
 	c.once.Do(c.release)
 	return c.Dongle.Close()
@@ -336,11 +358,8 @@ func startDongles(ctx context.Context, eng *engine.Engine, hubAddr [node.AddrLen
 	return diag, nil
 }
 
-// maxGuard is the largest reply guard (lib/README.md §6) any supported dongle
-// type needs for a spreading factor. Because a channel's dongle is assigned
-// dynamically, the node must defer its reply long enough for whichever dongle
-// type ends up serving the channel; the maximum satisfies them all. The engine
-// validates this guard against its timeout up front, before any device connects.
+// maxGuard bounds the supported dongles for registration-time timeout validation.
+// Transactions use the live device's guard.
 func maxGuard(sf config.SpreadFactor) time.Duration {
 	var g time.Duration
 	for i := range dongleTypes {

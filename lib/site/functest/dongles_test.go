@@ -13,15 +13,13 @@
 // is never selected by an environment variable — both are always covered, as
 // subtests named "S8" and "S2".
 //
-// These tests are gated behind the "dongles" build tag and require two MCP2210
-// dongles. Run them with:
+// These tests require two MCP2210 or PY32 dongles and the "dongles" build tag:
 //
 //	BLERIOT_DONGLE_HUB=mcp2210:/dev/hidraw3 BLERIOT_DONGLE_NODE=mcp2210:/dev/hidraw4 \
 //	    go test -tags dongles -v ./functest/...
 //
-// Each dongle env var is "scheme:selector": the scheme is required (only
-// "mcp2210" is supported here) and the selector is a /dev/hidraw* path or a USB
-// serial string (see mcp2210.Open). The two env vars only say *which* physical
+// Each selector uses "mcp2210:" or "py32:" followed by a USB serial or device path.
+// The two env vars only say *which* physical
 // dongles to use; the
 // channel and spreading factor are fixed by the test matrix (see spreadConfigs).
 // When the dongle env vars are unset the tests skip, so a normal `go test ./...`
@@ -30,6 +28,7 @@ package functest
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -40,9 +39,11 @@ import (
 
 	"github.com/burgrp/tinygo-drivers/pan211x"
 
+	"github.com/burgrp/bleriot/lib/shared/config"
 	"github.com/burgrp/bleriot/lib/site/engine"
 	"github.com/burgrp/bleriot/lib/site/mcp2210"
 	"github.com/burgrp/bleriot/lib/site/node"
+	"github.com/burgrp/bleriot/lib/site/py32dongle"
 	"github.com/burgrp/bleriot/lib/site/radio"
 	"github.com/burgrp/bleriot/lib/site/radio/mcpdongle"
 )
@@ -104,24 +105,23 @@ func mustAddr(s string) [node.AddrLen]byte {
 	return a
 }
 
-// mcpSelector requires a dongle env value to carry the "mcp2210:" scheme (the
-// only dongle type these hardware tests support) and returns the bare device
-// selector to pass to mcp2210.Open. The scheme is kept explicit so the env var
-// names which dongle type to use, with no implicit default.
-func mcpSelector(tb testing.TB, env, val string) string {
-	tb.Helper()
-	i := strings.Index(val, ":")
-	if i < 0 {
-		tb.Fatalf("%s=%q: expected scheme:selector, e.g. mcp2210:0001746423", env, val)
+func openDongle(value string, sc spreadConfig, address [4]byte) (radio.Dongle, error) {
+	scheme, selector, ok := strings.Cut(value, ":")
+	if !ok || selector == "" {
+		return nil, fmt.Errorf("expected scheme:selector, got %q", value)
 	}
-	scheme, sel := val[:i], val[i+1:]
-	if scheme != "mcp2210" {
-		tb.Fatalf("%s=%q: unsupported dongle scheme %q (only mcp2210)", env, val, scheme)
+	switch scheme {
+	case "py32":
+		return py32dongle.Open(selector, sc.channel, config.SpreadFactor(sc.spread), address)
+	case "mcp2210":
+		dev, err := mcp2210.Open(selector)
+		if err != nil {
+			return nil, err
+		}
+		return mcpdongle.Open(dev, sc.channel, sc.spread, address)
+	default:
+		return nil, fmt.Errorf("unsupported dongle scheme %q", scheme)
 	}
-	if sel == "" {
-		tb.Fatalf("%s=%q: empty selector", env, val)
-	}
-	return sel
 }
 
 type sensorEvent struct {
@@ -188,28 +188,16 @@ func setup(tb testing.TB, sc spreadConfig) *harness {
 	if hubEnv == "" || nodeEnv == "" {
 		tb.Skip("set BLERIOT_DONGLE_HUB and BLERIOT_DONGLE_NODE to run dongle functional tests")
 	}
-	hubSel := mcpSelector(tb, "BLERIOT_DONGLE_HUB", hubEnv)
-	nodeSel := mcpSelector(tb, "BLERIOT_DONGLE_NODE", nodeEnv)
 	channel := sc.channel
-	spread := sc.spread
 
-	hubDev, err := mcp2210.Open(hubSel)
+	hubD, err := openDongle(hubEnv, sc, hubAddr)
 	if err != nil {
-		tb.Fatalf("open hub dongle %q: %v", hubSel, err)
+		tb.Fatalf("hub dongle %q: %v", hubEnv, err)
 	}
-	hubD, err := mcpdongle.Open(hubDev, channel, spread, hubAddr)
-	if err != nil {
-		tb.Fatalf("hub dongle %q: %v", hubSel, err) // Open closed hubDev
-	}
-	nodeDev, err := mcp2210.Open(nodeSel)
+	nodeD, err := openDongle(nodeEnv, sc, nodeAddr)
 	if err != nil {
 		hubD.Close()
-		tb.Fatalf("open node dongle %q: %v", nodeSel, err)
-	}
-	nodeD, err := mcpdongle.Open(nodeDev, channel, spread, nodeAddr)
-	if err != nil {
-		hubD.Close()
-		tb.Fatalf("node dongle %q: %v", nodeSel, err) // Open closed nodeDev
+		tb.Fatalf("node dongle %q: %v", nodeEnv, err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

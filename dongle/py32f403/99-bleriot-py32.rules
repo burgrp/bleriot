@@ -1,0 +1,2 @@
+# BleRiot PY32F403 dongle. PID allocation must be approved before distribution.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1209", ATTR{idProduct}=="7071", ATTR{product}=="BleRiot PY32F403", TAG+="uaccess", GROUP="plugdev", MODE="0660"

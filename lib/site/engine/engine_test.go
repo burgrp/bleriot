@@ -80,7 +80,11 @@ func (radio *fakeRadio) Received() <-chan [PacketLen]byte {
 	radio.receivedCalls <- struct{}{}
 	return radio.recv
 }
-func (radio *fakeRadio) ReplyGuard() time.Duration { return radio.guard }
+func (radio *fakeRadio) ReplyGuard() time.Duration {
+	radio.mu.Lock()
+	defer radio.mu.Unlock()
+	return radio.guard
+}
 
 func newTestEngine(t *testing.T, timeout time.Duration, retries int) (*Engine, *fakeRadio, protocol.Codec) {
 	t.Helper()
@@ -135,6 +139,59 @@ func TestGetCarriesGuardAndReturnsValue(t *testing.T) {
 	}
 	if update != (Update{Value: 4242}) {
 		t.Fatalf("Get = %+v, want value 4242", update)
+	}
+}
+
+type changingGuardRadio struct {
+	*fakeRadio
+	codec   protocol.Codec
+	current time.Duration
+	guards  []byte
+}
+
+func (r *changingGuardRadio) ReplyGuard() time.Duration { return r.current }
+
+func (r *changingGuardRadio) MaxReplyGuard() time.Duration { return 20 * time.Millisecond }
+
+func (r *changingGuardRadio) SendWithGuard(_ [4]byte, payload []byte, guard time.Duration) error {
+	_, _, flags, reg, _, err := r.codec.Decode(payload)
+	if err != nil {
+		return err
+	}
+	encoded := protocol.GuardMillis(flags)
+	if time.Duration(encoded)*time.Millisecond != guard || guard < r.current {
+		return errors.New("stale reply guard")
+	}
+	r.guards = append(r.guards, encoded)
+	if len(r.guards) == 1 {
+		r.current = 20 * time.Millisecond
+	} else {
+		injectResponse(r.fakeRadio, r.codec, nodeAddr, protocol.TypeVALUE, flags, reg, 42)
+	}
+	return nil
+}
+
+func TestRegistrationChecksReplacementGuard(t *testing.T) {
+	e := New(Options{Timeout: 15 * time.Millisecond})
+	r := &changingGuardRadio{fakeRadio: newFakeRadio(), current: time.Millisecond}
+	if err := e.AddRadio(context.Background(), testChannel, r); !errors.Is(err, ErrGuardTooLarge) {
+		t.Fatalf("registration accepted a slow replacement: %v", err)
+	}
+}
+
+func TestRetryReencodesGuardForReplacementDongle(t *testing.T) {
+	e := New(Options{HubAddr: hubAddr, Timeout: 40 * time.Millisecond, Retries: 1})
+	codec := addTestNode(t, e, "node", testChannel, nodeAddr, testKey)
+	r := &changingGuardRadio{fakeRadio: newFakeRadio(), codec: codec, current: time.Millisecond}
+	if err := e.AddRadio(context.Background(), testChannel, r); err != nil {
+		t.Fatal(err)
+	}
+	update, err := e.Get(context.Background(), nodeAddr, regTemp)
+	if err != nil || update.Value != 42 {
+		t.Fatalf("Get = %+v, %v", update, err)
+	}
+	if len(r.guards) != 2 || r.guards[0] != 1 || r.guards[1] != 20 {
+		t.Fatalf("attempt guards = %v, want[1,20]", r.guards)
 	}
 }
 
@@ -193,50 +250,65 @@ func TestGetRetriesThenSucceeds(t *testing.T) {
 }
 
 func TestRetryDuplicateCannotCompleteNextTransaction(t *testing.T) {
-	engine, radio, codec := newTestEngine(t, 20*time.Millisecond, 1)
-	firstDone := make(chan struct {
-		update Update
-		err    error
-	}, 1)
-	go func() {
-		update, err := engine.Get(context.Background(), nodeAddr, regTemp)
-		firstDone <- struct {
-			update Update
-			err    error
-		}{update, err}
-	}()
+	for _, tc := range []struct {
+		name                                             string
+		timeout, initialGuard, nextGuard, duplicateDelay time.Duration
+	}{
+		{"fixed guard", 20 * time.Millisecond, 0, 0, 0},
+		{"shorter replacement guard", 100 * time.Millisecond, 80 * time.Millisecond, time.Millisecond, 50 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, radio, codec := newTestEngine(t, tc.timeout, 1)
+			radio.guard = tc.initialGuard
+			firstDone := make(chan struct {
+				update Update
+				err    error
+			}, 1)
+			go func() {
+				update, err := engine.Get(context.Background(), nodeAddr, regTemp)
+				firstDone <- struct {
+					update Update
+					err    error
+				}{update, err}
+			}()
 
-	firstRequest := <-radio.sent
-	_, _, flags, reg, _, _ := codec.Decode(firstRequest[:])
-	<-radio.sent
-	injectResponse(radio, codec, nodeAddr, protocol.TypeVALUE, flags, reg, 11)
+			firstRequest := <-radio.sent
+			_, _, flags, reg, _, _ := codec.Decode(firstRequest[:])
+			radio.mu.Lock()
+			radio.guard = tc.nextGuard
+			radio.mu.Unlock()
+			<-radio.sent
+			injectResponse(radio, codec, nodeAddr, protocol.TypeVALUE, flags, reg, 11)
 
-	secondDone := make(chan struct {
-		update Update
-		err    error
-	}, 1)
-	go func() {
-		update, err := engine.Get(context.Background(), nodeAddr, regTemp)
-		secondDone <- struct {
-			update Update
-			err    error
-		}{update, err}
-	}()
-	injectResponse(radio, codec, nodeAddr, protocol.TypeVALUE, flags, reg, 11)
+			secondDone := make(chan struct {
+				update Update
+				err    error
+			}, 1)
+			go func() {
+				update, err := engine.Get(context.Background(), nodeAddr, regTemp)
+				secondDone <- struct {
+					update Update
+					err    error
+				}{update, err}
+			}()
+			time.Sleep(tc.duplicateDelay)
+			injectResponse(radio, codec, nodeAddr, protocol.TypeVALUE, flags, reg, 11)
 
-	first := <-firstDone
-	if first.err != nil || first.update.Value != 11 {
-		t.Fatalf("first Get = %+v, %v", first.update, first.err)
-	}
-	request := <-radio.sent
-	_, _, flags, reg, _, _ = codec.Decode(request[:])
-	injectResponse(radio, codec, nodeAddr, protocol.TypeVALUE, flags, reg, 22)
-	second := <-secondDone
-	if second.err != nil || second.update.Value != 22 {
-		t.Fatalf("second Get = %+v, %v; retry duplicate escaped drain", second.update, second.err)
-	}
-	if got := engine.SnapshotNode(nodeAddr).Packet.RxOrphanVALUE; got != 1 {
-		t.Fatalf("orphan VALUEs = %d, want 1 drained duplicate", got)
+			first := <-firstDone
+			if first.err != nil || first.update.Value != 11 {
+				t.Fatalf("first Get = %+v, %v", first.update, first.err)
+			}
+			request := <-radio.sent
+			_, _, flags, reg, _, _ = codec.Decode(request[:])
+			injectResponse(radio, codec, nodeAddr, protocol.TypeVALUE, flags, reg, 22)
+			second := <-secondDone
+			if second.err != nil || second.update.Value != 22 {
+				t.Fatalf("second Get = %+v, %v; retry duplicate escaped drain", second.update, second.err)
+			}
+			if got := engine.SnapshotNode(nodeAddr).Packet.RxOrphanVALUE; got != 1 {
+				t.Fatalf("orphan VALUEs = %d, want 1 drained duplicate", got)
+			}
+		})
 	}
 }
 
