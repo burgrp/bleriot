@@ -7,9 +7,7 @@ import (
 	"machine/usb"
 	"machine/usb/descriptor"
 	"runtime/interrupt"
-	"runtime/volatile"
 	"time"
-	"unsafe"
 
 	"github.com/burgrp/bleriot/lib/shared/config"
 	"github.com/burgrp/bleriot/lib/shared/dongle"
@@ -56,17 +54,6 @@ func takeCommand(buf []byte) (int, bool, uint32) {
 	}
 	interrupt.Restore(state)
 	return n, pending, generation
-}
-
-func usbSerial() string {
-	// PY32F403 Datasheet Rev1.3, Table4-1: UID starts at0x1fff5800.
-	var text [24]byte
-	const hex = "0123456789ABCDEF"
-	for i := 0; i < 12; i++ {
-		b := (*volatile.Register8)(unsafe.Pointer(uintptr(0x1fff5800 + i))).Get()
-		text[2*i], text[2*i+1] = hex[b>>4], hex[b&15]
-	}
-	return string(text[:])
 }
 
 type checkedRegisters struct {
@@ -153,8 +140,13 @@ func main() {
 	radio := &hardwareRadio{registers: registers, driver: pan211x.NewDriverBLELongRange(registers)}
 	control := controller{radio: radio}
 
+	serial, err := serialFromUID(machine.DeviceID())
+	if err != nil {
+		machine.PB7.High()
+		panic(err)
+	}
 	usb.VendorID, usb.ProductID = dongle.VendorID, dongle.ProductID
-	usb.Manufacturer, usb.Product, usb.Serial = "Drake Consulting s.r.o.", dongle.USBProduct, usbSerial()
+	usb.Manufacturer, usb.Product, usb.Serial = "Drake Consulting s.r.o.", dongle.USBProduct, serial
 	machine.ConfigureUSBEndpoint(usbDescriptors, []usb.EndpointConfig{
 		{Index: 1, Type: usb.ENDPOINT_TYPE_BULK, DelayRxHandler: captureCommand},
 		{Index: 2, IsIn: true, Type: usb.ENDPOINT_TYPE_BULK},

@@ -223,7 +223,7 @@ make bench DONGLE_HUB=mcp2210:SERIAL_1 DONGLE_NODE=mcp2210:SERIAL_2
 
 For a mixed pair, replace one selector with `py32:SERIAL`.
 Repeat with the hub and node selectors exchanged.
-Check the [PY32 serial limitation](../py32f403/README.md#usb-identifiers) when selecting that dongle.
+Use the [PY32 MCU-derived serial](../py32f403/README.md#usb-identifiers) when selecting that dongle.
 
 Both spreading factors run automatically.
 The hardware-test harness waits until the emulated node finishes Send before

@@ -111,12 +111,23 @@ Do not distribute devices before approval.
 PID 7070 remains assigned to the separate USB-to-I2C bridge.
 
 The product string is `BleRiot PY32F403`.
-The firmware formats 12 bytes from the documented UID region as 24 hexadecimal characters.
-The tested board returned only zeros, so this is not yet a verified unique identifier.
-For multiple PY32 dongles, use distinct `/dev/bus/usb/BBB/DDD` selectors in direct tests.
-Those paths can change after reconnecting.
-Automatic hub assignment currently relies on serial strings when they are present.
-Duplicate all-zero serials therefore prevent reliable assignment of multiple PY32 dongles.
+The serial contains all 96 bits of the MCU's factory unique ID.
+TinyGo reads three aligned 32-bit words from `0x1fff5800`, following Puya's
+[`LL_GetUID_Word`](https://github.com/OpenPuya/PY32F4xx_Firmware/blob/982757404a416dd1e0fde921750d61167aed09ee/Drivers/PY32F403_HAL_Driver/Inc/py32f403_ll_utils.h#L151-L159).
+It caches the UID before clock setup and exposes it through `machine.DeviceID()`.
+The firmware encodes it as 24 uppercase hexadecimal characters in memory-byte order,
+without hashing or truncation.
+Each word contributes its least-significant byte first.
+The serial therefore remains unchanged across firmware updates.
+
+Direct UID reads after clock setup returned zeros on the tested device.
+Use the early cached ID, not direct reads from application code.
+SWD reads of the UID region also returned zeros on the tested probe setup.
+An all-zero or erased UID stops USB initialization and lights the red LED.
+The firmware does not substitute a random or shared serial.
+
+The hub uses the serial as a stable selector across reconnects.
+Direct tests can also use `/dev/bus/usb/BBB/DDD` paths, which can change after reconnecting.
 The host checks the identifiers, product, interface, endpoint layout, and protocol
 handshake before configuring the radio.
 
@@ -193,6 +204,7 @@ The Makefile passes `-target ./target.json`.
 This selects the board's USB, internal RC clock, and timer profiles.
 Use TinyGo support that includes the `py32f403_hsi_72mhz` profile and HSI48 USB
 synchronization. The older external-crystal profile cannot start with Y2 absent.
+The compiler must also provide PY32F403 `machine.DeviceID()` with early UID caching.
 The build writes `image.elf` and reports flash and RAM use.
 The board target uses no scheduler and a leaking heap.
 The compiled steady-state TX/RX path has no reported heap allocations.
@@ -224,7 +236,8 @@ make -C dongle/py32f403/fw test build
 ```
 
 The firmware tests cover configuration, packet transmission, invalid commands,
-radio failures, and malformed frames.
+radio failures, malformed frames, and lossless UID serial formatting.
+Serial tests also reject all-zero and erased identifiers.
 The build checks the board target and TinyGo-only USB code.
 It does not execute the firmware on hardware.
 
@@ -313,7 +326,12 @@ They do not measure a two-PY32 link or maximum native USB throughput.
 
 TX-to-RX guard timing, sustained traffic, and environmental clock accuracy remain
 unverified.
-The all-zero USB serial limitation remains unresolved.
+Earlier firmware used byte reads and reported an all-zero USB serial.
+The corrected firmware uses aligned word reads for the factory UID.
+The runtime captures those words before clock setup.
+On the tested board, the USB serial matched all 96 bits captured by the MCU.
+It remained unchanged after a software reset.
+Host discovery and HELLO/CONFIGURE passed with the new serial for S8 and S2.
 
 The checked Puya documents do not specify the D+ attach pull-up.
 Puya's [starter kit (STK) example](https://github.com/OpenPuya/PY32F4xx_Firmware/blob/982757404a416dd1e0fde921750d61167aed09ee/Projects/PY32F403-STK/Applications/USB_Device/USBD_Virtual_COM_Port/Src/main.c#L72-L83)
