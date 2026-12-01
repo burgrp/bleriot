@@ -37,14 +37,15 @@ reply wait. Different channels have independent transaction lanes and run
 concurrently.
 
 The [MCP2210 dongle](dongle/mcp2210) is a passive USB-to-SPI bridge driving a
-PAN211x. It has no microcontroller, firmware, keys, or protocol state. All
-protocol and scheduling logic runs on the Linux host.
+PAN211x. The bridge runs factory firmware, not a user-built radio application.
+The Linux host owns keys, RF register operations, and protocol scheduling.
 
 The [PY32F403 dongle](dongle/py32f403) runs radio operations in TinyGo firmware.
 It exchanges complete RF packets through native USB bulk endpoints.
 The host retains protocol state and keys.
 Its initial reply guard is 1 ms instead of the MCP2210's 20 ms.
-Physical USB and RF performance still require hardware validation.
+USB enumeration and mixed MCP2210/PY32 RF tests passed on one PY32 board.
+Sustained performance and exact turnaround timing still require hardware validation.
 
 ## Protocol Summary
 
@@ -73,7 +74,7 @@ for packet fields, pacing, retry, and register semantics.
 | [lib/node](lib/node) | Allocation-free firmware runtime for `GET` and `SET`. |
 | [lib/site](lib/site) | Linux host engine, polling bridge, diagnostics, CLI, and radio drivers. |
 | [example/bob](example/bob) | Reference device type, TinyGo firmware, and inventory-driven host executable. |
-| [dongle/mcp2210](dongle/mcp2210) | Passive MCP2210/PAN211x dongle hardware and Linux udev rule. |
+| [dongle/mcp2210](dongle/mcp2210) | MCP2210 hardware, host HID transport, and setup. |
 | [dongle/py32f403](dongle/py32f403) | PY32F403 hardware, TinyGo firmware, USB protocol, and setup. |
 | [bob](bob) | Reference node PCB. |
 | [sub/hw-kicad](sub/hw-kicad) | Shared KiCad symbols and footprints. |
@@ -133,6 +134,8 @@ seconds without a packet.
   rules, and Prometheus examples.
 - [PY32F403 dongle](dongle/py32f403/README.md): hardware, USB framing, firmware,
   flashing, and performance verification.
+- [MCP2210 dongle](dongle/mcp2210/README.md): hardware, HID/SPI transport, LEDs,
+  Linux setup, and hardware-test scope.
 
 ## Licenses
 

@@ -1,10 +1,11 @@
 # PY32F403 USB RF dongle
 
-![board](board.png)
+![PY32F403 dongle board](board.png)
 
 This dongle uses native USB bulk transfers to control a PAN2110 radio.
 The TinyGo firmware runs all radio register operations on the PY32F403.
 The host sends and receives complete BleRiot packets.
+The [MCP2210 variant](../mcp2210/README.md) instead runs radio operations on the host through USB HID.
 
 The dongle does not store node keys or interpret encrypted register operations.
 The Go host retains inventory, encryption, transaction ownership, retries, and
@@ -82,18 +83,40 @@ It rejects a replacement that needs more time than the encoded request permits.
 Channel registration still validates the maximum supported guard.
 
 Hardware tests must confirm that 1 ms covers the MCU's TX-to-RX switch.
-This value is a conservative initial setting, not a measured RF performance result.
+This is an initial setting, not a measured RF turnaround guarantee.
+
+## LEDs
+
+The firmware drives both active-high LEDs locally, without USB GPIO commands.
+Both LEDs start off.
+
+| LED | Pin | Behavior |
+|---|---|---|
+| Red | PB7 | On during transmission. A command, radio, or queue error leaves it on. |
+| Green | PB6 | Receive activity. Each queued packet extends a nominal 10 ms pulse. |
+
+A successful command clears red, including HELLO.
+Red is therefore not a persistent fault alarm.
+The main loop turns green off after its deadline.
+Blocking work or USB deconfiguration can extend the pulse.
+Neither LED is a USB connection indicator or proof of a completed register operation.
 
 ## USB identifiers
 
 The requested identifiers are VID `0x1209` and PID `0x7071`.
 The pid.codes owner is `drake.cz`, Drake Consulting s.r.o.
-Allocation is pending until pid.codes accepts the registration request.
+The [allocation request](https://github.com/pidcodes/pidcodes.github.com/pull/1414)
+is still open.
 Do not distribute devices before approval.
 PID 7070 remains assigned to the separate USB-to-I2C bridge.
 
 The product string is `BleRiot PY32F403`.
-The serial string contains the MCU's 96-bit unique ID as 24 hexadecimal characters.
+The firmware formats 12 bytes from the documented UID region as 24 hexadecimal characters.
+The tested board returned only zeros, so this is not yet a verified unique identifier.
+For multiple PY32 dongles, use distinct `/dev/bus/usb/BBB/DDD` selectors in direct tests.
+Those paths can change after reconnecting.
+Automatic hub assignment currently relies on serial strings when they are present.
+Duplicate all-zero serials therefore prevent reliable assignment of multiple PY32 dongles.
 The host checks the identifiers, product, interface, endpoint layout, and protocol
 handshake before configuring the radio.
 
@@ -154,6 +177,9 @@ TinyGo supplies only the generic PY32F403 port.
 Use the native USB support from the
 [TinyGo support branch](https://github.com/burgrp/tinygo/tree/feat/py32f403-usb).
 Keep `TINYGOROOT` pointed at that checkout.
+The [clock/timer](https://github.com/tinygo-org/tinygo/pull/6719) and
+[USB](https://github.com/tinygo-org/tinygo/pull/6716) changes are under upstream review.
+Do not assume that a standard TinyGo release contains this support.
 
 From the repository root, run:
 
@@ -174,6 +200,7 @@ Driver and USB initialization allocate once.
 Do not add per-packet allocations without changing that memory policy.
 
 The runtime reserves TIM2 for microsecond timing.
+This is the selected timer's nominal resolution, not a measured timing accuracy.
 Do not mask interrupts for 65.536 ms or longer.
 
 Before flashing, connect a compatible SWD probe.
@@ -243,7 +270,10 @@ MCP2210 peer returns to RX.
 The production hub does not add this wait.
 Benchmarks report `retries/op` and `timeouts/op` alongside transaction latency.
 
-Required hardware checks:
+## Hardware validation
+
+The following checks define the bring-up scope.
+The results below cover only part of this list.
 
 1. Confirm the fitted MCU.
 2. Verify clock startup and USB attachment.
@@ -283,8 +313,7 @@ They do not measure a two-PY32 link or maximum native USB throughput.
 
 TX-to-RX guard timing, sustained traffic, and environmental clock accuracy remain
 unverified.
-The tested board reports an all-zero USB serial string.
-Unique serial selection across multiple dongles therefore remains unverified.
+The all-zero USB serial limitation remains unresolved.
 
 The checked Puya documents do not specify the D+ attach pull-up.
 Puya's [starter kit (STK) example](https://github.com/OpenPuya/PY32F4xx_Firmware/blob/982757404a416dd1e0fde921750d61167aed09ee/Projects/PY32F403-STK/Applications/USB_Device/USBD_Virtual_COM_Port/Src/main.c#L72-L83)
