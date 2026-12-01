@@ -240,11 +240,29 @@ and clear-value tests for S8 and S2.
 Each dongle served as hub in a separate run.
 Both arrangements also passed with Go's race detector.
 
-The short mixed-pair benchmarks measured ten transactions per operation and spreading factor.
-Two S8 transactions required a retry across 80 measured transactions.
-See the [shared result table](../py32f403/README.md#hardware-validation) for exact numbers.
-These results include MCP2210 HID transfers and test-peer pacing.
-They do not measure maximum RF throughput, a two-PY32 link, or sustained reliability.
+### Same-type measurements (2026-12-02)
+
+Both same-type pairs passed the same S8/S2 functional tests.
+The benchmarks used the same host and USB hub, with one active pair at a time.
+Each cell is the mean of three runs of 50 transactions, including retries:
+
+| Hub | Node | GET S8 | GET S2 | SET S8 | SET S2 |
+|---|---|---:|---:|---:|---:|
+| MCP2210 | MCP2210 | 160.08 ms | 156.57 ms | 159.60 ms | 170.54 ms |
+| PY32 | PY32 | 6.40 ms | 4.37 ms | 6.39 ms | 11.24 ms |
+
+Each pair completed 600 measured transactions without a final failure.
+MCP2210 required three retries; PY32 required two.
+All retries occurred in S2 SET benchmarks.
+The response timeout was 500 ms per attempt, with up to three retransmissions.
+Both pairs used the same test-peer pacing and ran without the race detector.
+
+The PY32 pair was about 15 through 36 times faster for these retry-inclusive means.
+They measure the complete host/RF transaction, not USB bandwidth alone.
+See the [full method and repeat command](../py32f403/README.md#same-type-measurements-2026-12-02)
+for channels, sample counts, per-run observations, and measurement limits.
+
+### Remaining validation
 
 Remaining checks include electrical DATA turnaround, timing margins, sustained
 traffic, and unplug/replug behavior.

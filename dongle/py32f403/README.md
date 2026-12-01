@@ -285,6 +285,8 @@ Benchmarks report `retries/op` and `timeouts/op` alongside transaction latency.
 
 ## Hardware validation
 
+Use the [same-type measurements](#same-type-measurements-2026-12-02) to compare dongle performance.
+
 The following checks define the bring-up scope.
 The results below cover only part of this list.
 
@@ -313,16 +315,62 @@ clear-value tests in both hub/node arrangements, for S8 and S2.
 Both arrangements also passed with Go's race detector.
 USB shutdown now waits for active bulk transfers before closing the device handle.
 
-Short benchmarks used ten measured transactions per cell:
+### Same-type measurements (2026-12-02)
 
-| Hub | GET S8 | GET S2 | SET S8 | SET S2 |
-|---|---:|---:|---:|---:|
-| PY32 | 133.4 ms | 83.16 ms | 83.27 ms | 83.19 ms |
-| MCP2210 | 95.19 ms | 91.16 ms | 155.0 ms | 91.16 ms |
+Both same-type pairs passed GET, SET, unknown-register NULL, and clear-value
+functional tests for S8 and S2.
+The benchmarks used the same host and USB hub, with one active pair at a time.
 
-Two S8 transactions required a retry across these 80 measured transactions.
-These results include the MCP2210's HID transfers and test-peer pacing.
-They do not measure a two-PY32 link or maximum native USB throughput.
+| Setting | Value |
+|---|---|
+| Host | Linux amd64, AMD Ryzen 5 PRO 4650U, Go 1.26.3. |
+| Operations | GET and SET through the host engine and host-side node emulator. |
+| Radio | S8 on raw channel 37; S2 on raw channel 38. |
+| Samples | Three runs of 50 transactions per operation and spreading factor. |
+| Response timeout | 500 ms per attempt. |
+| Retransmissions | Up to three after the initial attempt. |
+| Peer pacing | Wait for the emulated node's Send call before the next request. |
+| Race detector | Disabled for both benchmark runs. |
+
+Each cell below is the mean across 150 measured transactions, including retries:
+
+| Hub | Node | GET S8 | GET S2 | SET S8 | SET S2 |
+|---|---|---:|---:|---:|---:|
+| MCP2210 | MCP2210 | 160.08 ms | 156.57 ms | 159.60 ms | 170.54 ms |
+| PY32 | PY32 | 6.40 ms | 4.37 ms | 6.39 ms | 11.24 ms |
+
+Both pairs completed all measured transactions.
+The PY32 pair was faster in every measured operation.
+
+| Pair | Measured transactions | Attempt timeouts / retries | Final failures |
+|---|---:|---:|---:|
+| MCP2210 / MCP2210 | 600 | 3 / 3 | 0 |
+| PY32 / PY32 | 600 | 2 / 2 | 0 |
+
+All five retries occurred in S2 SET benchmarks.
+PY32 S2 SET runs averaged 4.36, 14.64, and 14.70 ms per transaction.
+The latter two runs each had one timeout.
+Retry-free PY32 runs averaged 4.36 through 6.45 ms per transaction.
+
+For these means, the PY32 pair was about 25 times faster for S8 GET/SET.
+It was about 36 times faster for S2 GET and 15 times faster for S2 SET.
+These ratios describe this end-to-end harness, not USB bandwidth alone.
+The test-peer pacing remains included for both pairs.
+Antenna spacing, orientation, and RF noise were not measured.
+This short comparison does not establish sustained reliability or maximum throughput.
+
+To repeat the same sample count, set the two selectors and run from `lib/site`:
+
+```sh
+BLERIOT_DONGLE_HUB=mcp2210:SERIAL_1 BLERIOT_DONGLE_NODE=mcp2210:SERIAL_2 \
+  go test -tags dongles -run '^$' -bench '^Benchmark(Get|Set)$' \
+  -benchmem -benchtime=50x -count=3 -timeout=180s ./functest
+```
+
+For the second pair, replace both `mcp2210:` selectors with `py32:` selectors.
+Use the same antenna arrangement and benchmark settings.
+
+### Remaining validation
 
 TX-to-RX guard timing, sustained traffic, and environmental clock accuracy remain
 unverified.

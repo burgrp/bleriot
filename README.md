@@ -44,7 +44,9 @@ The [PY32F403 dongle](dongle/py32f403) runs radio operations in TinyGo firmware.
 It exchanges complete RF packets through native USB bulk endpoints.
 The host retains protocol state and keys.
 Its initial reply guard is 1 ms instead of the MCP2210's 20 ms.
-USB enumeration and mixed MCP2210/PY32 RF tests passed on one PY32 board.
+USB enumeration and RF functional tests passed with both dongle types.
+The [same-type comparison](dongle/py32f403/README.md#same-type-measurements-2026-12-02)
+records measured latency and retry counts for MCP2210/MCP2210 and PY32/PY32 pairs.
 Sustained performance and exact turnaround timing still require hardware validation.
 
 ## Protocol Summary

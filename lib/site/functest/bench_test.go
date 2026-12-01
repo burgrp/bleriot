@@ -12,8 +12,8 @@ import (
 // These benchmarks measure end-to-end transaction latency over the real RF link
 // between two USB radio dongles (hub engine ↔ node runtime). Each iteration is one
 // full protocol transaction — request packet out, node decode + device access,
-// reply packet back, hub decode — so the reported ns/op is the wall-clock round
-// trip dominated by USB-HID and over-the-air time.
+// reply packet back, hub decode. The reported ns/op includes USB transfers,
+// radio airtime, and test-peer pacing.
 // The harness waits for the emulated node's Send to finish before the next request.
 //
 // Run with the dongles env vars set (see the Makefile `bench` target):
