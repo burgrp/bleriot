@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -227,7 +228,9 @@ const (
 )
 
 type usbTransport struct {
-	file *os.File
+	file   *os.File
+	mu     sync.RWMutex
+	closed bool
 }
 
 func usbIoctl(fd, request uintptr, data unsafe.Pointer) error {
@@ -242,6 +245,11 @@ func usbIoctl(fd, request uintptr, data unsafe.Pointer) error {
 func (t *usbTransport) transfer(ep uint32, buf []byte) (int, error) {
 	if len(buf) == 0 {
 		return 0, dongle.ErrBuffer
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed {
+		return 0, ErrClosed
 	}
 	req := usbBulkTransfer{
 		endpoint: ep,
@@ -267,6 +275,12 @@ func (t *usbTransport) Write(buf []byte) (int, error) {
 }
 
 func (t *usbTransport) Close() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return nil
+	}
+	t.closed = true
 	iface := uint32(dongle.USBInterface)
 	err := usbIoctl(t.file.Fd(), usbReleaseInterface, unsafe.Pointer(&iface))
 	if errors.Is(err, syscall.ENODEV) {

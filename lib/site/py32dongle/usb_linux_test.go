@@ -3,12 +3,69 @@
 package py32dongle
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/burgrp/bleriot/lib/shared/dongle"
 )
+
+func TestUSBTransportConcurrentClose(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "usb-handle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Error(err)
+		}
+	})
+	transport := &usbTransport{file: file}
+	const workers = 16
+	start := make(chan struct{})
+	ready := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			var buf [64]byte
+			for i := 0; i < 32; i++ {
+				var err error
+				if worker%2 == 0 {
+					_, err = transport.Read(buf[:])
+				} else {
+					_, err = transport.Write(buf[:])
+				}
+				if i == 0 {
+					ready <- struct{}{}
+				}
+				if !errors.Is(err, syscall.ENOTTY) && !errors.Is(err, ErrClosed) {
+					t.Errorf("transfer on non-USB handle = %v", err)
+					return
+				}
+			}
+		}()
+	}
+	close(start)
+	for range workers {
+		<-ready
+	}
+	if err := transport.Close(); !errors.Is(err, syscall.ENOTTY) {
+		t.Errorf("release on non-USB handle = %v", err)
+	}
+	wg.Wait()
+	if _, err := transport.Read(make([]byte, 64)); !errors.Is(err, ErrClosed) {
+		t.Fatalf("read after Close = %v", err)
+	}
+	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("underlying handle remains open: %v", err)
+	}
+}
 
 func bulkDescriptors() []byte {
 	return []byte{

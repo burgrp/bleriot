@@ -209,7 +209,7 @@ go test -race ./shared/dongle ./site/py32dongle ./site/radio ./site/engine ./sit
 ```
 
 These tests cover frame validation, USB descriptors, command completion, receive
-events, queue overflow, reconnection, and safe reply guards.
+events, queue overflow, concurrent USB shutdown, reconnection, and safe reply guards.
 They use test doubles and do not verify physical USB or RF timing.
 
 ## Host access and verification
@@ -235,6 +235,13 @@ make bench DONGLE_HUB=py32:SERIAL_1 DONGLE_NODE=py32:SERIAL_2
 ```
 
 The tests cover S8 and S2. Mixed PY32/MCP2210 pairs are also supported.
+The test harness waits until the emulated node finishes its Send call before
+starting the next request.
+An MCP2210 peer can remain busy with USB transfers after its RF reply arrives.
+Without that test-only pacing, a fast hub can send the next request before the
+MCP2210 peer returns to RX.
+The production hub does not add this wait.
+Benchmarks report `retries/op` and `timeouts/op` alongside transaction latency.
 
 Required hardware checks:
 
@@ -256,10 +263,26 @@ Hardware checks on 2026-12-01 used the default board without Y2:
 - Ten HELLO/CONFIGURE cycles passed while alternating S8 and S2.
 - The clock calibration controller reported successful USB synchronization without
   an active calibration error.
-- No RF packets were transmitted during these checks.
+- No RF packets were transmitted during these USB-only checks.
 
-RF operation, TX-to-RX guard timing, sustained traffic, and environmental clock
-accuracy remain unverified.
+The mixed PY32/MCP2210 pair then passed GET, SET, unknown-register NULL, and
+clear-value tests in both hub/node arrangements, for S8 and S2.
+Both arrangements also passed with Go's race detector.
+USB shutdown now waits for active bulk transfers before closing the device handle.
+
+Short benchmarks used ten measured transactions per cell:
+
+| Hub | GET S8 | GET S2 | SET S8 | SET S2 |
+|---|---:|---:|---:|---:|
+| PY32 | 133.4 ms | 83.16 ms | 83.27 ms | 83.19 ms |
+| MCP2210 | 95.19 ms | 91.16 ms | 155.0 ms | 91.16 ms |
+
+Two S8 transactions required a retry across these 80 measured transactions.
+These results include the MCP2210's HID transfers and test-peer pacing.
+They do not measure a two-PY32 link or maximum native USB throughput.
+
+TX-to-RX guard timing, sustained traffic, and environmental clock accuracy remain
+unverified.
 The tested board reports an all-zero USB serial string.
 Unique serial selection across multiple dongles therefore remains unverified.
 

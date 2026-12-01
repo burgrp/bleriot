@@ -181,6 +181,34 @@ type harness struct {
 	wg  sync.WaitGroup
 }
 
+type peerReadyRadio struct {
+	*radio.Radio
+	nodeSend *sync.Mutex
+}
+
+func (r *peerReadyRadio) Send(dst [4]byte, payload []byte) error {
+	r.nodeSend.Lock()
+	r.nodeSend.Unlock()
+	return r.Radio.Send(dst, payload)
+}
+
+func (r *peerReadyRadio) SendWithGuard(dst [4]byte, payload []byte, guard time.Duration) error {
+	r.nodeSend.Lock()
+	r.nodeSend.Unlock()
+	return r.Radio.SendWithGuard(dst, payload, guard)
+}
+
+type trackedNodeRadio struct {
+	*radio.NodeRadio
+	send *sync.Mutex
+}
+
+func (r *trackedNodeRadio) Send(dst [4]byte, payload []byte) error {
+	r.send.Lock()
+	defer r.send.Unlock()
+	return r.NodeRadio.Send(dst, payload)
+}
+
 func setup(tb testing.TB, sc spreadConfig) *harness {
 	tb.Helper()
 	hubEnv := os.Getenv("BLERIOT_DONGLE_HUB")
@@ -209,7 +237,10 @@ func setup(tb testing.TB, sc spreadConfig) *harness {
 		cancel()
 		<-hubRadio.Done()
 	})
-	nodeRadio := radio.NewNode(nodeD)
+	// A fast hub can receive the reply before the MCP2210 peer finishes entering RX.
+	// Pace only the test emulator; production node firmware switches locally.
+	var nodeSend sync.Mutex
+	nodeRadio := &trackedNodeRadio{NodeRadio: radio.NewNode(nodeD), send: &nodeSend}
 	tb.Cleanup(func() { nodeRadio.Close() })
 
 	eng := engine.New(engine.Options{
@@ -217,7 +248,7 @@ func setup(tb testing.TB, sc spreadConfig) *harness {
 		Timeout: opTimeout,
 		Retries: opRetries,
 	})
-	if err := eng.AddRadio(ctx, channel, hubRadio); err != nil {
+	if err := eng.AddRadio(ctx, channel, &peerReadyRadio{Radio: hubRadio, nodeSend: &nodeSend}); err != nil {
 		tb.Fatalf("AddRadio: %v", err)
 	}
 

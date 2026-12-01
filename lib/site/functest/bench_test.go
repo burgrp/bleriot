@@ -5,13 +5,16 @@ package functest
 import (
 	"context"
 	"testing"
+
+	"github.com/burgrp/bleriot/lib/site/engine"
 )
 
 // These benchmarks measure end-to-end transaction latency over the real RF link
-// between two MCP2210 dongles (hub engine ↔ node runtime). Each iteration is one
+// between two USB radio dongles (hub engine ↔ node runtime). Each iteration is one
 // full protocol transaction — request packet out, node decode + device access,
 // reply packet back, hub decode — so the reported ns/op is the wall-clock round
 // trip dominated by USB-HID and over-the-air time.
+// The harness waits for the emulated node's Send to finish before the next request.
 //
 // Run with the dongles env vars set (see the Makefile `bench` target):
 //
@@ -47,7 +50,7 @@ func BenchmarkGet(b *testing.B) {
 			}
 		}
 		b.StopTimer()
-		reportLatency(b)
+		reportLatency(b, h, engine.TransactionGet)
 	})
 }
 
@@ -62,14 +65,17 @@ func BenchmarkSet(b *testing.B) {
 			}
 		}
 		b.StopTimer()
-		reportLatency(b)
+		reportLatency(b, h, engine.TransactionSet)
 	})
 }
 
 // reportLatency adds a human-friendly ms/op metric alongside the default ns/op.
-func reportLatency(b *testing.B) {
+func reportLatency(b *testing.B, h *harness, operation engine.TransactionOperation) {
 	if b.N > 0 {
 		nsPerOp := float64(b.Elapsed().Nanoseconds()) / float64(b.N)
 		b.ReportMetric(nsPerOp/1e6, "ms/op")
+		stats := h.eng.SnapshotNode(nodeAddr).Transactions[operation]
+		b.ReportMetric(float64(stats.AttemptRetry)/float64(b.N), "retries/op")
+		b.ReportMetric(float64(stats.AttemptTimeout)/float64(b.N), "timeouts/op")
 	}
 }

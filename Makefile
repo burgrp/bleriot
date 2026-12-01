@@ -13,14 +13,14 @@ DONGLE_HUB  ?= mcp2210:0001746423
 DONGLE_NODE ?= mcp2210:0001744916
 
 # functest runs the hardware-in-the-loop functional tests: the real hub engine
-# and node runtime exchanging packets over the air across two MCP2210 dongles.
+# and node runtime exchanging packets over the air across two USB radio dongles.
 # The tests are gated behind the "dongles" build tag. The dongles' /dev/hidraw*
 # nodes are owned by the plugdev group (see
 # dongle/mcp2210/99-bleriot-mcp2210.rules), so the tests run directly as the
 # current user — no sudo needed.
 functest:
 	cd lib/site && BLERIOT_DONGLE_HUB=$(DONGLE_HUB) BLERIOT_DONGLE_NODE=$(DONGLE_NODE) \
-		go test -tags dongles -v -timeout 120s ./functest/
+		go test -tags dongles -count=1 -v -timeout 120s ./functest/
 
 # bench measures end-to-end transaction latency (GET/SET round trips) over the
 # real RF link between the two dongles. Same gating as functest, also no sudo.
