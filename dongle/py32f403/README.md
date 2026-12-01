@@ -1,5 +1,7 @@
 # PY32F403 USB RF dongle
 
+![board](board.png)
+
 This dongle uses native USB bulk transfers to control a PAN2110 radio.
 The TinyGo firmware runs all radio register operations on the PY32F403.
 The host sends and receives complete BleRiot packets.
@@ -24,8 +26,13 @@ The [schematic](board/dongle-py32f403.kicad_sch) defines these connections:
 | SWD data | PA13 | Debug connector DIO. |
 | SWD clock | PA14 | Debug connector CLK. |
 
-The MCU uses the 12 MHz crystal Y2. The radio uses the 16 MHz crystal Y1.
-The board target runs the MCU at 72 MHz and supplies a 48 MHz USB clock.
+The 12 MHz MCU crystal Y2 is optional and is not populated by default.
+The radio uses its separate 16 MHz crystal Y1.
+The board target uses the internal 8 MHz RC oscillator and PLL for a nominal
+72 MHz CPU clock.
+USB uses the separate internal 48 MHz oscillator, HSI48.
+The clock calibration controller synchronizes HSI48 to USB start-of-frame packets.
+The CPU clock is not synchronized to USB.
 USB operates at full speed, 12 Mb/s. This is not USB high speed.
 
 The firmware uses the existing three-wire bit-bang SPI driver.
@@ -46,7 +53,8 @@ Primary references:
 
 - PY32F403 Datasheet Rev1.3: Table 1-1, USB section 2.26, Table 3-3,
   memory Table 4-1, and ordering section 7.
-- PY32F403 Reference Manual v1.2: clock chapter 5 and USB chapter 23.
+- PY32F403 Reference Manual v1.2: clock chapter 5, USB chapter 23, and clock
+  calibration chapter 28.
 - PAN211x Reference Manual v1.6: three-wire SPI timing.
 
 ## Transport design
@@ -74,7 +82,7 @@ It rejects a replacement that needs more time than the encoded request permits.
 Channel registration still validates the maximum supported guard.
 
 Hardware tests must confirm that 1 ms covers the MCU's TX-to-RX switch.
-This value is a conservative initial setting, not a measured performance result.
+This value is a conservative initial setting, not a measured RF performance result.
 
 ## USB identifiers
 
@@ -156,7 +164,9 @@ make build
 ```
 
 The Makefile passes `-target ./target.json`.
-This selects the board's USB, external clock, and timer profiles.
+This selects the board's USB, internal RC clock, and timer profiles.
+Use TinyGo support that includes the `py32f403_hsi_72mhz` profile and HSI48 USB
+synchronization. The older external-crystal profile cannot start with Y2 absent.
 The build writes `image.elf` and reports flash and RAM use.
 The board target uses no scheduler and a leaking heap.
 The compiled steady-state TX/RX path has no reported heap allocations.
@@ -176,7 +186,7 @@ make flash
 
 The default pyOCD target is `py32f403xb`.
 Select `PYOC_TARGET` explicitly if the fitted device requires another target.
-Flashing has not been tested on the physical board.
+Flashing through the WCH-Link probe was verified on the assembled board.
 
 ## Software tests
 
@@ -239,12 +249,26 @@ Required hardware checks:
 9. Run sustained traffic.
 10. Check queue faults, retries, and memory use.
 
-No physical dongle was connected during software validation.
-USB attachment, clock accuracy, RF operation, and measured latency remain unverified.
+Hardware checks on 2026-12-01 used the default board without Y2:
+
+- The firmware started from internal RC clocks and enumerated as `1209:7071`.
+- The host read both 64-byte bulk endpoint descriptors.
+- Ten HELLO/CONFIGURE cycles passed while alternating S8 and S2.
+- The clock calibration controller reported successful USB synchronization without
+  an active calibration error.
+- No RF packets were transmitted during these checks.
+
+RF operation, TX-to-RX guard timing, sustained traffic, and environmental clock
+accuracy remain unverified.
+The tested board reports an all-zero USB serial string.
+Unique serial selection across multiple dongles therefore remains unverified.
+
 The checked Puya documents do not specify the D+ attach pull-up.
 Puya's [starter kit (STK) example](https://github.com/OpenPuya/PY32F4xx_Firmware/blob/982757404a416dd1e0fde921750d61167aed09ee/Projects/PY32F403-STK/Applications/USB_Device/USBD_Virtual_COM_Port/Src/main.c#L72-L83)
 enables USB clocks without configuring a pull-up.
 Its board schematic was not available, so an external STK pull-up cannot be excluded.
+USB attachment worked on the tested board, but these tests do not establish its
+electrical characteristics.
 Do not add an undocumented PHY write or assume that a GPIO pull-up is sufficient.
 
 ## Licenses
