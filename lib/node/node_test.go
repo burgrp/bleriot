@@ -49,6 +49,22 @@ type fakeDevice struct {
 	events     *[]string
 }
 
+func TestMarkOfflineClearsOnlineState(t *testing.T) {
+	n, _ := newTestNode(t, &fakeDevice{})
+	n.receivedAt(time.Second)
+	if online, _, _ := n.statusAt(time.Second); !online {
+		t.Fatal("device did not go online")
+	}
+	n.MarkOffline()
+	if online, _, changed := n.statusAt(time.Second); online || !changed {
+		t.Fatal("radio interruption did not report the device offline")
+	}
+	n.receivedAt(2 * time.Second)
+	if online, _, changed := n.statusAt(2 * time.Second); !online || !changed {
+		t.Fatal("a new packet did not restore online status")
+	}
+}
+
 func (d *fakeDevice) Read(tag uint16) (int32, bool) {
 	if tag != 1 {
 		return 0, true

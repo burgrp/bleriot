@@ -16,6 +16,8 @@ const (
 	AddrLen = 4
 	// KeyLen is the XTEA shared-key length in bytes.
 	KeyLen = 16
+	// MaxRFChannel is the largest raw RF channel supported by BleRiot.
+	MaxRFChannel = 83
 )
 
 // SpreadFactor selects the PAN211x BLE Coded PHY spreading factor: the trade-off

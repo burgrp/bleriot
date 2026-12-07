@@ -17,7 +17,7 @@ go 1.25.2
 require (
 	github.com/burgrp/reg v1.0.15
 	github.com/burgrp/tinygo-drivers/bb/spi v1.0.0
-	github.com/burgrp/tinygo-drivers/pan211x v1.0.0
+	github.com/burgrp/tinygo-drivers/pan211x v1.0.2
 	github.com/lmittmann/tint v1.1.3
 	github.com/spf13/cobra v1.10.2
 )

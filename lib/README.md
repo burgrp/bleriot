@@ -61,6 +61,30 @@ address. A node configures its hardware receive address to its own address; hub
 radios configure theirs to the hub address. The destination is therefore
 filtered by the radio and is not repeated in the PDU.
 
+### Obnova rádia na uzlu
+
+Adaptér [`node/pan211x`](node/pan211x) znovu inicializuje rádio po 30 s
+bez místně dokončeného vysílání odpovědi. Samotné vysílání nepotvrzuje
+doručení hubu. Adaptér označí spojení jako offline a nechá aplikaci
+zpracovat jeden průchod před inicializací. Při chybě inicializace,
+včetně prvního startu, čeká 5 s na další pokus.
+
+`StartNodeWithRecoveryHook` umožňuje aplikaci před obnovou zajistit
+výstupy. `StartNode` tento krok nepřidává. Adaptér používá stejnou
+instanci ovladače a SPI. Nepotřebuje další gorutinu ani alokaci při
+obnově. Vypisuje jen ztrátu dříve funkčního spojení a první chybu ze
+série neúspěšných inicializací.
+
+Pro připravované vydání `lib/v1.14.0` používá modul vydaný ovladač
+PAN211x `v1.0.2`. Ten vrací také chybu návratu do příjmu po úspěšném
+vysílání. Testy `go test ./...` s `GOWORK=off` prošly.
+Kvůli dočasné odpovědi 404 z veřejné databáze součtů majitel schválil
+stažení přes `GOPROXY=direct` s výjimkou
+`GONOSUMDB=github.com/burgrp/tinygo-drivers/pan211x` jen pro příslušné
+příkazy. Původ stažené verze odpovídá commitu
+`ab7f29e650a17a392c67b007aeac0dea270dea1c`; součty jsou v `go.sum`.
+První součet nebyl ověřen veřejnou databází. Trvalé nastavení Go se nemění.
+
 ---
 
 ## 3. Device Addressing

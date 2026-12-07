@@ -31,14 +31,13 @@ const (
 //go:linkname nanotime runtime.nanotime
 func nanotime() int64
 
-// Radio is the minimal transport the runtime needs. It matches the way a PAN211x
-// is driven directly: the caller configures the channel and receive address
-// once, before handing the radio to the Node.
+// Radio is the minimal transport the runtime needs.
 type Radio interface {
 	// Send transmits a single packet to dst. It must not retain packet.
 	Send(dst [4]byte, packet []byte) error
 	// Receive copies at most one received packet into buf and reports how many
-	// bytes were written and whether a packet was available. It must not block.
+	// bytes were written and whether a packet was available. It must not wait
+	// for an incoming packet. A transport can perform bounded radio recovery.
 	Receive(buf []byte) (n int, ok bool)
 }
 
@@ -105,8 +104,8 @@ func (n *Node) Run() {
 }
 
 // Poll performs one iteration of the runtime: if a packet is waiting it is
-// decoded and dispatched. It is non-blocking and returns true when it handled a
-// packet. Every handled packet refreshes the liveness state reported by
+// decoded and dispatched. It does not wait for a packet and returns true when
+// it handled one. Every handled packet refreshes the liveness state reported by
 // PollWithStatus. Poll is exported so firmware can interleave other work (and
 // so tests can step the runtime deterministically).
 func (n *Node) Poll() bool {
@@ -157,6 +156,11 @@ func statusNow() time.Duration {
 
 func (n *Node) receivedAt(now time.Duration) {
 	n.onlineUntil = now + n.onlineTimeout
+}
+
+// MarkOffline clears contact status before the transport resets the radio.
+func (n *Node) MarkOffline() {
+	n.onlineUntil = 0
 }
 
 func (n *Node) statusAt(now time.Duration) (online, led, changed bool) {

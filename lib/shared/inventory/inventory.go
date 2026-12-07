@@ -297,7 +297,7 @@ func (inv Inventory) validateChannels() error {
 	numByName := make(map[string]uint8, len(inv))
 	for _, inst := range inv {
 		ch := inst.Channel
-		if ch.Number > 83 {
+		if ch.Number > config.MaxRFChannel {
 			return fmt.Errorf("instance %q: RF channel %d is outside 0..83", inst.Name, ch.Number)
 		}
 		if ch.SpreadFactor != config.SpreadFactorS8 && ch.SpreadFactor != config.SpreadFactorS2 {
