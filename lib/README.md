@@ -61,29 +61,32 @@ address. A node configures its hardware receive address to its own address; hub
 radios configure theirs to the hub address. The destination is therefore
 filtered by the radio and is not repeated in the PDU.
 
-### Obnova rádia na uzlu
+### Node Radio Recovery
 
-Adaptér [`node/pan211x`](node/pan211x) znovu inicializuje rádio po 30 s
-bez místně dokončeného vysílání odpovědi. Samotné vysílání nepotvrzuje
-doručení hubu. Adaptér označí spojení jako offline a nechá aplikaci
-zpracovat jeden průchod před inicializací. Při chybě inicializace,
-včetně prvního startu, čeká 5 s na další pokus.
+The [`node/pan211x`](node/pan211x) adapter reinitializes the radio after
+30 seconds without a locally completed reply transmission. Transmission
+does not confirm delivery to the hub. The adapter marks the node offline
+and lets the application complete one poll before initialization.
+After an initialization failure, including at startup, it waits five
+seconds before the next attempt.
 
-`StartNodeWithRecoveryHook` umožňuje aplikaci před obnovou zajistit
-výstupy. `StartNode` tento krok nepřidává. Adaptér používá stejnou
-instanci ovladače a SPI. Nepotřebuje další gorutinu ani alokaci při
-obnově. Vypisuje jen ztrátu dříve funkčního spojení a první chybu ze
-série neúspěšných inicializací.
+`StartNodeWithRecoveryHook` lets the application make its outputs safe
+before recovery. `StartNode` does not add this step. The adapter reuses
+the driver and SPI interface. Recovery needs no additional goroutine
+or allocation. It reports only lost contact after a successful
+transmission and the first error in each series of initialization failures.
 
-Pro připravované vydání `lib/v1.14.0` používá modul vydaný ovladač
-PAN211x `v1.0.2`. Ten vrací také chybu návratu do příjmu po úspěšném
-vysílání. Testy `go test ./...` s `GOWORK=off` prošly.
-Kvůli dočasné odpovědi 404 z veřejné databáze součtů majitel schválil
-stažení přes `GOPROXY=direct` s výjimkou
-`GONOSUMDB=github.com/burgrp/tinygo-drivers/pan211x` jen pro příslušné
-příkazy. Původ stažené verze odpovídá commitu
-`ab7f29e650a17a392c67b007aeac0dea270dea1c`; součty jsou v `go.sum`.
-První součet nebyl ověřen veřejnou databází. Trvalé nastavení Go se nemění.
+Release `lib/v1.14.0` uses the released PAN211x driver `v1.0.2`.
+The driver also returns an RX restoration error after successful transmission.
+Tests passed with `GOWORK=off go test ./...`.
+Because the public checksum database returned a temporary 404, the owner
+approved direct downloads with `GOPROXY=direct`.
+Only the affected commands used
+`GONOSUMDB=github.com/burgrp/tinygo-drivers/pan211x`.
+The downloaded version matches commit
+`ab7f29e650a17a392c67b007aeac0dea270dea1c`; `go.sum` contains its checksums.
+The public database did not verify the initial checksum.
+The commands did not change persistent Go settings.
 
 ---
 
