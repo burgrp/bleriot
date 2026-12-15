@@ -149,11 +149,10 @@ $$
 $$
 
 A failed batch marks every included path pending; all are retried on the next
-snapshot, with metadata again if none has yet succeeded. Failed batches do not
-increase `values.sent` or `values.coalesced`. A snapshot with no values to send
-does not count as a successful batch. Publisher self-counters are updated after
-a successful batch is assembled, so the batch carrying their new values can
-lag the event by one interval.
+snapshot. Failed batches do not increase `values.sent` or `values.coalesced`. A
+snapshot with no values to send does not count as a successful batch. Publisher
+self-counters are updated after a successful batch is assembled, so the batch
+carrying their new values can lag the event by one interval.
 
 ### Successful transaction latency
 
