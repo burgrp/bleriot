@@ -8,7 +8,7 @@
 pub mod bridge;
 pub mod cli;
 pub mod engine;
-pub mod fwbuild;
+pub mod firmware;
 pub mod node;
 pub mod radio;
 mod registry;

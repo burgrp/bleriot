@@ -250,7 +250,7 @@ It does not execute the firmware on hardware.
 Run the host transport tests separately from the repository root:
 
 ```sh
-cargo test -p bleriot-shared -p bleriot-py32dongle -p bleriot-site
+cargo test -p bleriot-shared -p bleriot-py32-dongle -p bleriot-site
 ```
 
 These tests cover frame validation, USB descriptors, command completion, receive

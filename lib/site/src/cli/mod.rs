@@ -204,8 +204,7 @@ where
 
 // Debug logging covers the BleRiot crates only, as the Go hub's application
 // logger did; library internals such as HTTP connection pooling stay at info.
-const DEBUG_FILTER: &str =
-    "info,bleriot_site=debug,bleriot_registry=debug,bleriot_py32dongle=debug,bleriot_mcp2210=debug";
+const DEBUG_FILTER: &str = "info,bleriot_site=debug,bleriot_registry=debug,bleriot_py32_dongle=debug,bleriot_mcp2210=debug";
 
 fn init_logging(debug: bool) {
     let level = if debug { DEBUG_FILTER } else { "info" };

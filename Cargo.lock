@@ -167,7 +167,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "bleriot-py32dongle"
+name = "bleriot-py32-dongle"
 version = "0.1.0"
 dependencies = [
  "bleriot-shared",
@@ -203,7 +203,7 @@ dependencies = [
  "anyhow",
  "bleriot-mcp2210",
  "bleriot-node",
- "bleriot-py32dongle",
+ "bleriot-py32-dongle",
  "bleriot-registry",
  "bleriot-shared",
  "clap",

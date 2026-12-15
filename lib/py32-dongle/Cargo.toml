@@ -1,5 +1,5 @@
 [package]
-name = "bleriot-py32dongle"
+name = "bleriot-py32-dongle"
 description = "Linux usbfs host driver for the BleRiot PY32F403 USB bulk radio dongle"
 version.workspace = true
 edition.workspace = true

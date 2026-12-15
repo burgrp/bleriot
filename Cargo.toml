@@ -4,14 +4,14 @@ members = [
     "lib/shared",
     "lib/node",
     "lib/site",
-    "lib/site/mcp2210",
-    "lib/site/py32dongle",
-    "lib/site/registry",
+    "lib/mcp2210",
+    "lib/py32-dongle",
+    "lib/registry",
     "drivers/pan211x",
-    "drivers/bb/spi",
+    "drivers/bb-spi",
     "example/bob",
     "example/bob/spec",
-    "example/bob/cmd/dev",
+    "example/bob/dev",
 ]
 
 [workspace.package]
@@ -25,11 +25,11 @@ repository = "https://github.com/burgrp/bleriot"
 bleriot-shared = { path = "lib/shared", default-features = false }
 bleriot-node = { path = "lib/node" }
 bleriot-site = { path = "lib/site" }
-bleriot-mcp2210 = { path = "lib/site/mcp2210" }
-bleriot-py32dongle = { path = "lib/site/py32dongle" }
-bleriot-registry = { path = "lib/site/registry" }
+bleriot-mcp2210 = { path = "lib/mcp2210" }
+bleriot-py32-dongle = { path = "lib/py32-dongle" }
+bleriot-registry = { path = "lib/registry" }
 pan211x = { path = "drivers/pan211x" }
-bb-spi = { path = "drivers/bb/spi" }
+bb-spi = { path = "drivers/bb-spi" }
 bob-spec = { path = "example/bob/spec", default-features = false }
 
 # Host.

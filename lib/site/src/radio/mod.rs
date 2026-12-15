@@ -5,7 +5,7 @@
 //! engine; [`Reconnecting`] keeps a physical device connected for the hub's
 //! lifetime.
 
-pub mod mcpdongle;
+pub mod mcp2210;
 mod py32;
 mod reconnect;
 

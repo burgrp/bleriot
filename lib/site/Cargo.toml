@@ -18,7 +18,7 @@ dongles = []
 anyhow.workspace = true
 bleriot-mcp2210.workspace = true
 bleriot-node.workspace = true
-bleriot-py32dongle.workspace = true
+bleriot-py32-dongle.workspace = true
 bleriot-registry.workspace = true
 bleriot-shared = { workspace = true, features = ["std"] }
 clap.workspace = true

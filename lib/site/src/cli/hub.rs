@@ -193,9 +193,9 @@ pub(crate) fn dongle_types() -> Vec<DongleType> {
     vec![
         DongleType {
             scheme: "py32",
-            discover: Arc::new(|| bleriot_py32dongle::discover().map_err(BoxError::from)),
+            discover: Arc::new(|| bleriot_py32_dongle::discover().map_err(BoxError::from)),
             open: Arc::new(|selector, channel, sf, hub_addr| {
-                let dongle = bleriot_py32dongle::Dongle::open(selector, channel, sf, hub_addr)?;
+                let dongle = bleriot_py32_dongle::Dongle::open(selector, channel, sf, hub_addr)?;
                 Ok(Arc::new(dongle) as Arc<dyn Dongle>)
             }),
             guard: Arc::new(|_| REPLY_GUARD),
@@ -205,11 +205,12 @@ pub(crate) fn dongle_types() -> Vec<DongleType> {
             discover: Arc::new(|| bleriot_mcp2210::discover().map_err(BoxError::from)),
             open: Arc::new(|selector, channel, sf, hub_addr| {
                 let device = bleriot_mcp2210::Device::open(selector)?;
-                Ok(Arc::new(radio::mcpdongle::Dongle::open(
-                    device, channel, sf, hub_addr,
-                )?) as Arc<dyn Dongle>)
+                Ok(
+                    Arc::new(radio::mcp2210::Dongle::open(device, channel, sf, hub_addr)?)
+                        as Arc<dyn Dongle>,
+                )
             }),
-            guard: Arc::new(radio::mcpdongle::reply_guard),
+            guard: Arc::new(radio::mcp2210::reply_guard),
         },
     ]
 }

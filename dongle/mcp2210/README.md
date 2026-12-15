@@ -60,9 +60,9 @@ Linux hub and PAN211x driver
        RF nodes
 ```
 
-The [Linux driver](../../lib/site/mcp2210) (`bleriot-mcp2210`) uses `/dev/hidraw*`.
+The [Linux driver](../../lib/mcp2210) (`bleriot-mcp2210`) uses `/dev/hidraw*`.
 It does not need libusb.
-The [radio adapter](../../lib/site/src/radio/mcpdongle) implements the common
+The [radio adapter](../../lib/site/src/radio/mcp2210) implements the common
 `radio::Dongle` trait.
 
 The host configures GP0 as chip select and GP1/GP2 as LED outputs when it opens
@@ -153,7 +153,7 @@ It reports a busy bus, stalled transfer, timeout, or malformed response as an er
 For the PAN2110 register protocol, the first SPI byte is `register << 1` for reads
 or `(register << 1) | 1` for writes.
 Data bytes follow under the same chip-select assertion.
-The [register adapter](../../lib/site/src/radio/mcpdongle/registers.rs) defines those transactions.
+The [register adapter](../../lib/site/src/radio/mcp2210/registers.rs) defines those transactions.
 
 BleRiot RF packets remain 13 bytes.
 Channels are 0 through 83; S8 favors range and S2 reduces on-air time.

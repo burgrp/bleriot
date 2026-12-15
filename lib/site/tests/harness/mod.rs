@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use bleriot_shared::config::SpreadFactor;
 use bleriot_site::engine::{self, BoxError, BoxFuture, Engine, Wire};
 use bleriot_site::node::{Descriptor, Identity, Node};
-use bleriot_site::radio::{Dongle, NodeRadio, Radio, mcpdongle};
+use bleriot_site::radio::{Dongle, NodeRadio, Radio, mcp2210};
 use tokio_util::sync::CancellationToken;
 
 pub const HUB_ADDR: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x01];
@@ -81,12 +81,12 @@ fn open_dongle(
         return Err(format!("expected scheme:selector, got {value:?}").into());
     };
     match scheme {
-        "py32" => Ok(Arc::new(bleriot_py32dongle::Dongle::open(
+        "py32" => Ok(Arc::new(bleriot_py32_dongle::Dongle::open(
             selector, sc.channel, sc.spread, address,
         )?)),
         "mcp2210" => {
             let device = bleriot_mcp2210::Device::open(selector)?;
-            Ok(Arc::new(mcpdongle::Dongle::open(
+            Ok(Arc::new(mcp2210::Dongle::open(
                 device, sc.channel, sc.spread, address,
             )?))
         }

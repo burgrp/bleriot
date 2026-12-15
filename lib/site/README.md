@@ -40,7 +40,7 @@ fn main() {
 ```
 
 A complete, runnable site binary lives in
-[`../../example/bob/cmd/dev`](../../example/bob/cmd/dev) (package `bob-dev`).
+[`../../example/bob/dev`](../../example/bob/dev) (package `bob-dev`).
 The firmware itself is the `bob` crate.
 
 ### Disabling a device in the hub
@@ -292,7 +292,7 @@ default. The config literal is rendered from the inventory value through the
 | Path | Responsibility |
 |------|----------------|
 | [`src/cli`](src/cli) | The command tree: `cli::start(Inventory)` plus the `hub` and `node` subcommands. |
-| [`src/fwbuild.rs`](src/fwbuild.rs) | Private firmware package generation and structured Cargo/pyOCD/objdump execution. |
+| [`src/firmware.rs`](src/firmware.rs) | Private firmware package generation and structured Cargo/pyOCD/objdump execution. |
 | [`../shared/src/inventory.rs`](../shared/src/inventory.rs) | The inventory-as-code model: `Register`/`DeviceType`/`Instance`/`Inventory` and `validate`. |
 | [`../shared/src/firmware.rs`](../shared/src/firmware.rs) | Typed firmware build and flash profiles owned by device-type crates. Shared with the firmware. |
 | [`../shared/src/conversion.rs`](../shared/src/conversion.rs) | Hub-side `scale` and `linear` factories for writable register conversions. |
@@ -302,9 +302,9 @@ default. The config literal is rendered from the inventory value through the
 | [`../shared/src/config.rs`](../shared/src/config.rs) | Identity primitives and constants (address/key lengths, spread factor), shared verbatim with the firmware. |
 | [`src/engine`](src/engine) | Core protocol logic: XTEA codec per node, serialized `GET`/`VALUE` and `SET`/`ACK` transactions per channel, and per-attempt timeout + retransmit. |
 | [`src/radio`](src/radio) | Transport-agnostic radio adapter: the `Dongle` trait (a single-channel RF endpoint that can `send`/`receive`), plus the hub-side `Radio` (receive loop), the node-side `NodeRadio`, and the reconnecting supervisor. |
-| [`src/radio/mcpdongle`](src/radio/mcpdongle) | The `Dongle` implementation over an MCP2210 + PAN211x: brings up the radio, runs the per-packet PAN211x register sequence over USB-HID, and drives the status LEDs. |
+| [`src/radio/mcp2210`](src/radio/mcp2210) | The `Dongle` implementation over an MCP2210 + PAN211x: brings up the radio, runs the per-packet PAN211x register sequence over USB-HID, and drives the status LEDs. |
 | [`mcp2210`](mcp2210) | `bleriot-mcp2210`: the low-level MCP2210 USB-HID-to-SPI driver (open by `/dev/hidraw*` path or USB serial, chip/GPIO/SPI config, SPI transfers), self-healing against stale/desynced HID responses. |
-| [`py32dongle`](py32dongle) | `bleriot-py32dongle`: the PY32F403 dongle driver over the Linux USB device filesystem. |
+| [`../py32-dongle`](../py32-dongle) | `bleriot-py32-dongle`: the PY32F403 dongle driver over the Linux USB device filesystem. |
 | [`registry`](registry) | `bleriot-registry`: the Registry provider client (per-register providers and batch publication). |
 | [`src/node.rs`](src/node.rs) | Host-side node model: a register descriptor (wire ID → name/type/access/conversion) built from a device type, plus the provisioned identity (address + key). |
 | [`src/bridge`](src/bridge) | Connects the engine to the Registry, interleaves ready nodes one GET at a time, and converts change requests into SETs. Full sweeps remain separate for each node. Decode errors publish `null`; writes to read-only registers are ignored. |

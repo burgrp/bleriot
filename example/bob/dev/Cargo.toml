@@ -7,9 +7,6 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[[bin]]
-name = "dev"
-path = "src/main.rs"
 
 [dependencies]
 bleriot-shared = { workspace = true, features = ["std"] }

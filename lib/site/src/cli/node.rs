@@ -6,7 +6,7 @@ use bleriot_shared::inventory::{Instance, Inventory};
 use super::generate::{literal_crates, render_entry_point, run_gen};
 use super::new::{OsRandom, run_new};
 use super::{NodeCommand, resolve_instance};
-use crate::fwbuild::{self, BuildOptions, Request};
+use crate::firmware::{self, BuildOptions, Request};
 
 pub(super) fn run(inventory: &Inventory, command: NodeCommand) -> Result<()> {
     match command {
@@ -26,7 +26,7 @@ pub(super) fn run(inventory: &Inventory, command: NodeCommand) -> Result<()> {
                 .rust_literal()
                 .map(|literal| literal_crates(&literal))
                 .unwrap_or_default();
-            fwbuild::build(
+            firmware::build(
                 &request,
                 BuildOptions {
                     disassembly,
@@ -37,13 +37,13 @@ pub(super) fn run(inventory: &Inventory, command: NodeCommand) -> Result<()> {
         }
         NodeCommand::Gen { name } => run_gen(inventory, &name.name, &mut std::io::stdout().lock()),
         NodeCommand::New => run_new(inventory, &mut OsRandom, &mut std::io::stdout().lock()),
-        NodeCommand::Rtt { name } => fwbuild::rtt(&firmware_request(resolve_firmware_instance(
+        NodeCommand::Rtt { name } => firmware::rtt(&firmware_request(resolve_firmware_instance(
             inventory, &name.name,
         )?)?),
-        NodeCommand::Gdb { name } => fwbuild::gdb(&firmware_request(resolve_firmware_instance(
+        NodeCommand::Gdb { name } => firmware::gdb(&firmware_request(resolve_firmware_instance(
             inventory, &name.name,
         )?)?),
-        NodeCommand::InstallPack { name } => fwbuild::install_pack(&firmware_request(
+        NodeCommand::InstallPack { name } => firmware::install_pack(&firmware_request(
             resolve_firmware_instance(inventory, &name.name)?,
         )?),
     }

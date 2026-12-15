@@ -77,11 +77,11 @@ for packet fields, pacing, retry, and register semantics.
 | [lib/shared](lib/shared) | `bleriot-shared`: a `no_std` crate for host and firmware with the packet codec, configuration, firmware manifests, and chip profiles. Its `std` feature adds the inventory model, conversions, and Rust literals. |
 | [lib/node](lib/node) | `bleriot-node`: the `no_std`, allocation-free firmware runtime for `GET` and `SET`, the PAN211x transport, and optional PY32 and Embassy glue. |
 | [lib/site](lib/site) | `bleriot-site`: the Linux host engine, polling bridge, diagnostics, CLI, and dongle adapters. |
-| [lib/site/registry](lib/site/registry) | `bleriot-registry`: the Registry provider client. |
-| [lib/site/mcp2210](lib/site/mcp2210) | `bleriot-mcp2210`: the MCP2210 USB-HID driver. |
-| [lib/site/py32dongle](lib/site/py32dongle) | `bleriot-py32dongle`: the host driver of the PY32F403 dongle. |
+| [lib/registry](lib/registry) | `bleriot-registry`: the Registry provider client. |
+| [lib/mcp2210](lib/mcp2210) | `bleriot-mcp2210`: the MCP2210 USB-HID driver. |
+| [lib/py32-dongle](lib/py32-dongle) | `bleriot-py32-dongle`: the host driver of the PY32F403 dongle. |
 | [drivers/pan211x](drivers/pan211x) | `pan211x`: the `no_std` PAN211x driver for BLE long-range mode. |
-| [drivers/bb/spi](drivers/bb/spi) | `bb-spi`: the `no_std` bit-banged 3-wire SPI master. |
+| [drivers/bb-spi](drivers/bb-spi) | `bb-spi`: the `no_std` bit-banged 3-wire SPI master. |
 | [example/bob](example/bob) | Reference device type (`bob-spec`), Embassy firmware (`bob`), and inventory-driven host executable (`bob-dev`). |
 | [dongle/mcp2210](dongle/mcp2210) | MCP2210 hardware and setup. |
 | [dongle/py32f403](dongle/py32f403) | PY32F403 hardware, TinyGo firmware, USB protocol, and setup. |
