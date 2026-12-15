@@ -38,9 +38,6 @@ pub enum Error {
     /// The HTTP exchange failed (connection, I/O, or protocol error).
     #[error("request failed")]
     Request(#[source] reqwest::Error),
-    /// The cancellation token fired before the request completed.
-    #[error("request cancelled")]
-    Cancelled,
     /// The Registry answered with an unexpected HTTP status.
     #[error("unexpected HTTP status: {0}")]
     Status(StatusCode),

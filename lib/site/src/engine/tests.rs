@@ -7,7 +7,6 @@ use bleriot_shared::protocol::{Codec, Flags, Packet, PacketType};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
-use tokio_util::sync::CancellationToken;
 
 use super::metrics::{LATENCY_BUCKET_COUNT, NodeStats, TransactionOperation, TransactionOutcome};
 use super::*;
@@ -172,27 +171,18 @@ fn new_test_engine(timeout: Duration, retries: u32) -> (Engine, RadioHandle, Cod
     (engine, handle, codec)
 }
 
-fn spawn_get(
-    engine: &Engine,
-    cancel: CancellationToken,
-    addr: [u8; 4],
-    reg: u16,
-) -> JoinHandle<Result<Update, Error>> {
+fn spawn_get(engine: &Engine, addr: [u8; 4], reg: u16) -> JoinHandle<Result<Update, Error>> {
     let engine = engine.clone();
-    tokio::spawn(async move { engine.get(&cancel, addr, reg).await })
+    tokio::spawn(async move { engine.get(addr, reg).await })
 }
 
 fn spawn_set(engine: &Engine, value: i32) -> JoinHandle<Result<(), Error>> {
     let engine = engine.clone();
-    tokio::spawn(async move {
-        engine
-            .set(&CancellationToken::new(), NODE, REG_TEMP, value)
-            .await
-    })
+    tokio::spawn(async move { engine.set(NODE, REG_TEMP, value).await })
 }
 
 async fn get(engine: &Engine, addr: [u8; 4], reg: u16) -> Result<Update, Error> {
-    engine.get(&CancellationToken::new(), addr, reg).await
+    engine.get(addr, reg).await
 }
 
 // Lets every other task run until it blocks.
@@ -204,7 +194,7 @@ async fn settle() {
 async fn get_carries_guard_and_returns_value() {
     let (engine, mut handle, codec) = new_test_engine(ms(50), 1);
     handle.radio.set_guard(ms(20));
-    let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let task = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     assert_eq!(
         (request.kind, request.reg, request.flags.guard_millis),
@@ -333,11 +323,7 @@ async fn set_and_set_null_carry_guard() {
     set.await.unwrap().unwrap();
 
     let engine2 = engine.clone();
-    let clear = tokio::spawn(async move {
-        engine2
-            .set_null(&CancellationToken::new(), NODE, REG_TEMP)
-            .await
-    });
+    let clear = tokio::spawn(async move { engine2.set_null(NODE, REG_TEMP).await });
     let request = handle.next_sent(&codec).await;
     assert_eq!(
         (request.kind, request.flags.guard_millis),
@@ -352,7 +338,7 @@ async fn set_and_set_null_carry_guard() {
 async fn get_retries_then_succeeds() {
     let (engine, mut handle, codec) = new_test_engine(ms(20), 1);
     *handle.radio.drop.lock().unwrap() = 1;
-    let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let task = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     assert_eq!(request.kind, PacketType::Get);
     handle.inject(
@@ -375,7 +361,7 @@ async fn retry_duplicate_cannot_complete_next_transaction() {
     for (name, timeout, initial_guard, next_guard, duplicate_delay) in cases {
         let (engine, mut handle, codec) = new_test_engine(ms(timeout), 1);
         handle.radio.set_guard(ms(initial_guard));
-        let first = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+        let first = spawn_get(&engine, NODE, REG_TEMP);
         let request = handle.next_sent(&codec).await;
         handle.radio.set_guard(ms(next_guard));
         handle.next_sent(&codec).await;
@@ -388,7 +374,7 @@ async fn retry_duplicate_cannot_complete_next_transaction() {
             11,
         );
 
-        let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+        let second = spawn_get(&engine, NODE, REG_TEMP);
         sleep(ms(duplicate_delay)).await;
         handle.inject(
             &codec,
@@ -450,7 +436,7 @@ async fn retry_duplicate_ack_cannot_complete_next_set() {
 async fn get_ignores_wrong_source_register_and_type() {
     let (engine, mut handle, codec) = new_test_engine(ms(80), 1);
     let codec2 = add_node(&engine, "other", CHANNEL, NODE2, TEST_KEY2);
-    let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let task = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     handle.inject(
         &codec2,
@@ -483,9 +469,9 @@ async fn get_ignores_wrong_source_register_and_type() {
 #[tokio::test(start_paused = true)]
 async fn same_channel_transactions_queue() {
     let (engine, mut handle, codec) = new_test_engine(ms(200), 1);
-    let first = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let first = spawn_get(&engine, NODE, REG_TEMP);
     let first_request = handle.next_sent(&codec).await;
-    let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let second = spawn_get(&engine, NODE, REG_TEMP);
     tokio::select! {
         _ = handle.sent.recv() => panic!("second same-channel transaction transmitted before the first completed"),
         _ = sleep(ms(20)) => {}
@@ -524,8 +510,8 @@ async fn distinct_channels_proceed_concurrently() {
     engine.add_radio(CHANNEL2, radio2.radio.clone()).unwrap();
     let codec1 = add_node(&engine, "one", CHANNEL, NODE, TEST_KEY);
     let codec2 = add_node(&engine, "two", CHANNEL2, NODE2, TEST_KEY2);
-    let first = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
-    let second = spawn_get(&engine, CancellationToken::new(), NODE2, REG_TEMP);
+    let first = spawn_get(&engine, NODE, REG_TEMP);
+    let second = spawn_get(&engine, NODE2, REG_TEMP);
     let request1 = radio1.next_sent(&codec1).await;
     let request2 = radio2.next_sent(&codec2).await;
     radio1.inject(
@@ -551,11 +537,11 @@ async fn distinct_channels_proceed_concurrently() {
 #[tokio::test(start_paused = true)]
 async fn radio_replacement_preserves_channel_gate() {
     let (engine, mut old, codec) = new_test_engine(ms(20), 1);
-    let first = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let first = spawn_get(&engine, NODE, REG_TEMP);
     old.next_sent(&codec).await;
     old.next_call().await;
 
-    let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_OTHER);
+    let second = spawn_get(&engine, NODE, REG_OTHER);
     settle().await;
 
     let mut replacement = RadioHandle::new();
@@ -595,14 +581,13 @@ async fn radio_replacement_preserves_channel_gate() {
 #[tokio::test(start_paused = true)]
 async fn cancellation_while_queued() {
     let (engine, mut handle, codec) = new_test_engine(ms(200), 1);
-    let first = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let first = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
 
-    let cancel = CancellationToken::new();
-    let queued = spawn_get(&engine, cancel.clone(), NODE, REG_OTHER);
+    let queued = spawn_get(&engine, NODE, REG_OTHER);
     sleep(ms(10)).await;
-    cancel.cancel();
-    assert!(matches!(queued.await.unwrap(), Err(Error::Canceled)));
+    queued.abort();
+    assert!(queued.await.unwrap_err().is_cancelled());
     assert_eq!(
         handle.sent_pending(),
         0,
@@ -628,9 +613,9 @@ async fn cancellation_while_queued() {
 #[tokio::test(start_paused = true)]
 async fn dropped_queued_transaction_never_transmits() {
     let (engine, mut handle, codec) = new_test_engine(ms(200), 1);
-    let first = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let first = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
-    let queued = spawn_get(&engine, CancellationToken::new(), NODE, REG_OTHER);
+    let queued = spawn_get(&engine, NODE, REG_OTHER);
     settle().await;
     queued.abort();
     settle().await;
@@ -654,12 +639,11 @@ async fn dropped_queued_transaction_never_transmits() {
 #[tokio::test(start_paused = true)]
 async fn cancellation_prevents_retry() {
     let (engine, mut handle, codec) = new_test_engine(ms(10), 1);
-    let cancel = CancellationToken::new();
-    let task = spawn_get(&engine, cancel.clone(), NODE, REG_TEMP);
+    let task = spawn_get(&engine, NODE, REG_TEMP);
     handle.next_sent(&codec).await;
     sleep(ms(9)).await;
-    cancel.cancel();
-    assert!(matches!(task.await.unwrap(), Err(Error::Canceled)));
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
     sleep(ms(100)).await;
     assert_eq!(
         handle.sent_pending(),
@@ -671,14 +655,13 @@ async fn cancellation_prevents_retry() {
 #[tokio::test(start_paused = true)]
 async fn cancellation_after_send_drains_before_release() {
     let (engine, mut handle, codec) = new_test_engine(ms(40), 0);
-    let cancel = CancellationToken::new();
-    let first = spawn_get(&engine, cancel.clone(), NODE, REG_TEMP);
+    let first = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     handle.next_call().await;
-    cancel.cancel();
+    first.abort();
     handle.next_call().await;
 
-    let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let second = spawn_get(&engine, NODE, REG_TEMP);
     handle.inject(
         &codec,
         NODE,
@@ -687,7 +670,7 @@ async fn cancellation_after_send_drains_before_release() {
         request.reg,
         11,
     );
-    assert!(matches!(first.await.unwrap(), Err(Error::Canceled)));
+    assert!(first.await.unwrap_err().is_cancelled());
 
     let request = handle.next_sent(&codec).await;
     handle.inject(
@@ -709,8 +692,7 @@ async fn cancellation_after_send_drains_before_release() {
 async fn cancellation_during_retry_success_drain_does_not_release_gate() {
     let (engine, mut handle, codec) = new_test_engine(ms(20), 1);
     handle.radio.set_guard(ms(8));
-    let cancel = CancellationToken::new();
-    let first = spawn_get(&engine, cancel.clone(), NODE, REG_TEMP);
+    let first = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     handle.next_call().await;
     handle.next_sent(&codec).await;
@@ -724,9 +706,9 @@ async fn cancellation_during_retry_success_drain_does_not_release_gate() {
         11,
     );
     handle.next_call().await;
-    cancel.cancel();
+    first.abort();
 
-    let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let second = spawn_get(&engine, NODE, REG_TEMP);
     handle.inject(
         &codec,
         NODE,
@@ -739,10 +721,17 @@ async fn cancellation_during_retry_success_drain_does_not_release_gate() {
         _ = handle.sent.recv() => panic!("next transaction sent while the retry-success drain owned the channel"),
         _ = sleep(ms(5)) => {}
     }
+    assert!(first.await.unwrap_err().is_cancelled());
+    let get = *engine
+        .snapshot_node(NODE)
+        .transaction(TransactionOperation::Get);
     assert_eq!(
-        first.await.unwrap().unwrap().value,
-        11,
-        "cancellation aborted the successful drain"
+        (
+            get.outcome(TransactionOutcome::SuccessRetry),
+            get.outcome(TransactionOutcome::Canceled)
+        ),
+        (1, 0),
+        "cancellation aborted the successful drain: {get:?}"
     );
     let request = handle.next_sent(&codec).await;
     handle.inject(
@@ -763,7 +752,7 @@ async fn cancellation_during_retry_success_drain_does_not_release_gate() {
 #[tokio::test(start_paused = true)]
 async fn final_timeout_quarantines_late_reply() {
     let (engine, mut handle, codec) = new_test_engine(ms(20), 1);
-    let first = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let first = spawn_get(&engine, NODE, REG_TEMP);
     handle.next_sent(&codec).await;
     let second_attempt = handle.next_sent(&codec).await;
     let late = codec.encode(&Packet {
@@ -780,7 +769,7 @@ async fn final_timeout_quarantines_late_reply() {
     });
     assert!(matches!(first.await.unwrap(), Err(Error::Timeout)));
 
-    let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let second = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     handle.inject(
         &codec,
@@ -825,7 +814,7 @@ async fn zero_retries_means_one_attempt() {
 #[tokio::test(start_paused = true)]
 async fn closed_receive_stream_while_waiting_ends_transaction() {
     let (engine, mut handle, codec) = new_test_engine(ms(20), 1);
-    let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let task = spawn_get(&engine, NODE, REG_TEMP);
     handle.next_sent(&codec).await;
     handle.next_call().await;
     handle.inject = None;
@@ -848,7 +837,7 @@ async fn closed_receive_stream_while_waiting_ends_transaction() {
 #[tokio::test(start_paused = true)]
 async fn snapshot_counts_get_value() {
     let (engine, mut handle, codec) = new_test_engine(ms(50), 1);
-    let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let task = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     handle.inject(
         &codec,
@@ -911,7 +900,7 @@ async fn snapshot_counts_set_ack() {
 async fn snapshot_counts_retry_and_timeout() {
     let (engine, mut handle, codec) = new_test_engine(ms(20), 1);
     *handle.radio.drop.lock().unwrap() = 1;
-    let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let task = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     handle.inject(
         &codec,
@@ -1003,7 +992,7 @@ async fn initial_send_error_accounting() {
 #[tokio::test(start_paused = true)]
 async fn send_error_after_timeout_drains_response() {
     let (engine, mut handle, codec) = new_test_engine(ms(20), 1);
-    let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let task = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     *handle.radio.send_err.lock().unwrap() = Some("retry send failed".into());
     handle.next_call().await;
@@ -1048,7 +1037,7 @@ async fn packet_classification_accounting() {
     let unknown_addr = [9, 8, 7, 6];
     let unknown_reg = 0x9999;
 
-    let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
+    let task = spawn_get(&engine, NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     let flags = request.flags;
     handle.inject(&codec, unknown_addr, PacketType::Value, flags, REG_TEMP, 1);
@@ -1071,7 +1060,7 @@ async fn packet_classification_accounting() {
     let update = task.await.unwrap().unwrap();
     assert!(update.null, "get NULL = {update:?}");
 
-    let task = spawn_get(&engine, CancellationToken::new(), NODE, unknown_reg);
+    let task = spawn_get(&engine, NODE, unknown_reg);
     let request = handle.next_sent(&codec).await;
     handle.inject(
         &codec,

@@ -91,31 +91,23 @@ impl TxHandle {
 }
 
 impl Transactor for FakeTx {
-    fn get<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
-        addr: [u8; 4],
-        reg: u16,
-    ) -> BoxFuture<'a, Result<Update, engine::Error>> {
+    fn get(&self, addr: [u8; 4], reg: u16) -> BoxFuture<'_, Result<Update, engine::Error>> {
         Box::pin(async move {
+            // A test that no longer answers lets the GET fail.
             let (resp, response) = oneshot::channel();
             if self.gets.send(GetCall { addr, reg, resp }).is_err() {
-                return Err(engine::Error::Canceled);
+                return Err(engine::Error::Timeout);
             }
-            tokio::select! {
-                result = response => result.unwrap_or(Err(engine::Error::Canceled)),
-                _ = cancel.cancelled() => Err(engine::Error::Canceled),
-            }
+            response.await.unwrap_or(Err(engine::Error::Timeout))
         })
     }
 
-    fn set<'a>(
-        &'a self,
-        _cancel: &'a CancellationToken,
+    fn set(
+        &self,
         _addr: [u8; 4],
         reg: u16,
         value: i32,
-    ) -> BoxFuture<'a, Result<(), engine::Error>> {
+    ) -> BoxFuture<'_, Result<(), engine::Error>> {
         let mut sets = self.sets.lock().unwrap();
         sets.values.push(value);
         sets.regs.push(reg);
@@ -131,12 +123,7 @@ impl Transactor for FakeTx {
         })
     }
 
-    fn set_null<'a>(
-        &'a self,
-        _cancel: &'a CancellationToken,
-        _addr: [u8; 4],
-        _reg: u16,
-    ) -> BoxFuture<'a, Result<(), engine::Error>> {
+    fn set_null(&self, _addr: [u8; 4], _reg: u16) -> BoxFuture<'_, Result<(), engine::Error>> {
         self.sets.lock().unwrap().nulls += 1;
         let _ = self.set_done.send(());
         Box::pin(async move { Ok(()) })
@@ -552,20 +539,10 @@ struct BusyChannel {
 }
 
 impl BusyChannel {
-    async fn transact(
-        &self,
-        cancel: &CancellationToken,
-        addr: [u8; 4],
-        get: bool,
-    ) -> Result<(), engine::Error> {
-        let _permit = tokio::select! {
-            permit = self.gate.acquire() => permit.unwrap(),
-            _ = cancel.cancelled() => return Err(engine::Error::Canceled),
-        };
-        tokio::select! {
-            _ = sleep(ms(20)) => {}
-            _ = cancel.cancelled() => return Err(engine::Error::Canceled),
-        }
+    // A dropped transaction releases the gate.
+    async fn transact(&self, addr: [u8; 4], get: bool) -> Result<(), engine::Error> {
+        let _permit = self.gate.acquire().await.unwrap();
+        sleep(ms(20)).await;
         if get {
             self.gets
                 .lock()
@@ -581,37 +558,26 @@ impl BusyChannel {
 }
 
 impl Transactor for BusyChannel {
-    fn get<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
-        addr: [u8; 4],
-        _reg: u16,
-    ) -> BoxFuture<'a, Result<Update, engine::Error>> {
+    fn get(&self, addr: [u8; 4], _reg: u16) -> BoxFuture<'_, Result<Update, engine::Error>> {
         Box::pin(async move {
-            self.transact(cancel, addr, true).await.map(|_| Update {
+            self.transact(addr, true).await.map(|_| Update {
                 value: 1,
                 null: false,
             })
         })
     }
 
-    fn set<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
+    fn set(
+        &self,
         addr: [u8; 4],
         _reg: u16,
         _value: i32,
-    ) -> BoxFuture<'a, Result<(), engine::Error>> {
-        Box::pin(self.transact(cancel, addr, false))
+    ) -> BoxFuture<'_, Result<(), engine::Error>> {
+        Box::pin(self.transact(addr, false))
     }
 
-    fn set_null<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
-        addr: [u8; 4],
-        _reg: u16,
-    ) -> BoxFuture<'a, Result<(), engine::Error>> {
-        Box::pin(self.transact(cancel, addr, false))
+    fn set_null(&self, addr: [u8; 4], _reg: u16) -> BoxFuture<'_, Result<(), engine::Error>> {
+        Box::pin(self.transact(addr, false))
     }
 }
 
@@ -642,8 +608,11 @@ async fn quiet_node_cadence_under_continuous_set_traffic() {
         let channel = channel.clone();
         let cancel = cancel.clone();
         tokio::spawn(async move {
-            while !cancel.is_cancelled() {
-                let _ = channel.set(&cancel, NODE, REG_A, 0).await;
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = channel.set(NODE, REG_A, 0) => {}
+                }
             }
         });
     }

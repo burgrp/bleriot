@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use bleriot_site::engine::metrics::TransactionOperation;
 use harness::{Harness, NODE_ADDR, SPREAD_CONFIGS, TAG_SETTING, TAG_TEMP};
-use tokio_util::sync::CancellationToken;
 
 fn main() {
     let iterations: u32 = std::env::var("BLERIOT_BENCH_ITERATIONS")
@@ -45,20 +44,15 @@ fn main() {
 }
 
 async fn run(h: &Harness, operation: TransactionOperation, iterations: u32) -> Duration {
-    let cancel = CancellationToken::new();
     h.device.seed(TAG_TEMP, 2137);
     let start = Instant::now();
     for i in 0..iterations {
         if operation == TransactionOperation::Get {
-            let update = h
-                .engine
-                .get(&cancel, NODE_ADDR, TAG_TEMP)
-                .await
-                .expect("get");
+            let update = h.engine.get(NODE_ADDR, TAG_TEMP).await.expect("get");
             assert!(!update.null, "get returned null");
         } else {
             h.engine
-                .set(&cancel, NODE_ADDR, TAG_SETTING, i as i32)
+                .set(NODE_ADDR, TAG_SETTING, i as i32)
                 .await
                 .expect("set");
         }

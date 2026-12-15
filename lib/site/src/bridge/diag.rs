@@ -40,12 +40,12 @@ pub struct DiagUpdate {
 
 /// The Registry batch operation needed by the publisher.
 pub trait DiagnosticBatchRegistry: Send + Sync + 'static {
-    /// Sets all registers of one batch.
-    fn set_registers<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
+    /// Sets all registers of one batch. Dropping the returned future aborts
+    /// the request.
+    fn set_registers(
+        &self,
         updates: BTreeMap<String, DiagUpdate>,
-    ) -> BoxFuture<'a, Result<(), BoxError>>;
+    ) -> BoxFuture<'_, Result<(), BoxError>>;
 }
 
 /// Per-node diagnostic counters.
@@ -195,17 +195,21 @@ impl Diagnostics {
         nodes: Vec<DiagNode>,
         dongles: Vec<DiagDongle>,
     ) {
-        let mut publisher = Publisher::default();
-        self.publish(&cancel, &nodes, &dongles, &mut publisher)
+        // Cancellation drops a publication in progress, which aborts its request.
+        cancel
+            .run_until_cancelled(self.publish_periodically(&nodes, &dongles))
             .await;
+    }
+
+    async fn publish_periodically(&self, nodes: &[DiagNode], dongles: &[DiagDongle]) {
+        let mut publisher = Publisher::default();
+        self.publish(nodes, dongles, &mut publisher).await;
         let mut ticker =
             tokio::time::interval_at(tokio::time::Instant::now() + self.interval, self.interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
-            tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = ticker.tick() => self.publish(&cancel, &nodes, &dongles, &mut publisher).await,
-            }
+            ticker.tick().await;
+            self.publish(nodes, dongles, &mut publisher).await;
         }
     }
 
@@ -214,13 +218,7 @@ impl Diagnostics {
         u64::try_from(count).unwrap_or(u64::MAX).max(1)
     }
 
-    async fn publish(
-        &self,
-        cancel: &CancellationToken,
-        nodes: &[DiagNode],
-        dongles: &[DiagDongle],
-        publisher: &mut Publisher,
-    ) {
+    async fn publish(&self, nodes: &[DiagNode], dongles: &[DiagDongle], publisher: &mut Publisher) {
         let now = unix_now();
         let values = self.snapshot(nodes, dongles, now);
         let cohorts = self.refresh_cohort_count();
@@ -252,7 +250,7 @@ impl Diagnostics {
             .values()
             .map(|update| update.value.clone())
             .collect();
-        match self.registry.set_registers(cancel, updates).await {
+        match self.registry.set_registers(updates).await {
             Err(err) => {
                 publisher.pending.extend(names.iter().cloned());
                 let mut counters = self.counters.lock().unwrap();
@@ -569,11 +567,10 @@ mod tests {
     }
 
     impl DiagnosticBatchRegistry for FakeBatchRegistry {
-        fn set_registers<'a>(
-            &'a self,
-            _cancel: &'a CancellationToken,
+        fn set_registers(
+            &self,
             updates: BTreeMap<String, DiagUpdate>,
-        ) -> BoxFuture<'a, Result<(), BoxError>> {
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
             let mut state = self.state.lock().unwrap();
             let result = if std::mem::take(&mut state.fail_next) {
                 state.failed.push(updates);

@@ -100,9 +100,6 @@ pub enum Error {
     /// A send failed; it is not retried.
     #[error("send failed: {0}")]
     Send(BoxError),
-    /// The caller canceled the transaction.
-    #[error("transaction canceled")]
-    Canceled,
 }
 
 /// Engine settings.
@@ -218,39 +215,27 @@ impl Engine {
     }
 
     /// Reads a register's current value.
-    pub async fn get(
-        &self,
-        cancel: &CancellationToken,
-        addr: [u8; ADDR_LEN],
-        reg: u16,
-    ) -> Result<Update, Error> {
-        self.run(cancel, Request::get(addr, reg)).await
+    ///
+    /// Dropping the returned future cancels the transaction. Before the first
+    /// send it stops at once; after a send it still drains its channel before
+    /// the next transaction can use it.
+    pub async fn get(&self, addr: [u8; ADDR_LEN], reg: u16) -> Result<Update, Error> {
+        self.run(Request::get(addr, reg)).await
     }
 
     /// Requests a register assignment and returns after the node acknowledges
-    /// receipt. The resulting state may settle asynchronously.
-    pub async fn set(
-        &self,
-        cancel: &CancellationToken,
-        addr: [u8; ADDR_LEN],
-        reg: u16,
-        value: i32,
-    ) -> Result<(), Error> {
-        self.run(cancel, Request::set(addr, reg, false, value))
+    /// receipt. The resulting state may settle asynchronously. Cancellation is
+    /// as for [`get`](Self::get).
+    pub async fn set(&self, addr: [u8; ADDR_LEN], reg: u16, value: i32) -> Result<(), Error> {
+        self.run(Request::set(addr, reg, false, value))
             .await
             .map(|_| ())
     }
 
-    /// Requests a register clear and returns after the node acknowledges receipt.
-    pub async fn set_null(
-        &self,
-        cancel: &CancellationToken,
-        addr: [u8; ADDR_LEN],
-        reg: u16,
-    ) -> Result<(), Error> {
-        self.run(cancel, Request::set(addr, reg, true, 0))
-            .await
-            .map(|_| ())
+    /// Requests a register clear and returns after the node acknowledges
+    /// receipt. Cancellation is as for [`get`](Self::get).
+    pub async fn set_null(&self, addr: [u8; ADDR_LEN], reg: u16) -> Result<(), Error> {
+        self.run(Request::set(addr, reg, true, 0)).await.map(|_| ())
     }
 
     /// Returns a snapshot of a node's diagnostics; an unknown address yields zeros.
@@ -261,11 +246,10 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    // A transaction runs in its own task. Cancellation, including dropping the
-    // returned future, stops it before the first send; after a send it still
-    // drains before the channel is released.
-    async fn run(&self, cancel: &CancellationToken, request: Request) -> Result<Update, Error> {
-        let token = cancel.child_token();
+    // A transaction runs in its own task, so that it can drain its channel
+    // after its caller is gone. Dropping this future fires the task's token.
+    async fn run(&self, request: Request) -> Result<Update, Error> {
+        let token = CancellationToken::new();
         let drop_guard = token.clone().drop_guard();
         let inner = self.inner.clone();
         let task = tokio::spawn(async move { inner.transact(&token, request).await });
@@ -274,7 +258,7 @@ impl Engine {
             Err(err) => std::panic::resume_unwind(err.into_panic()),
         };
         drop_guard.disarm();
-        result
+        result.expect("only a dropped caller cancels a transaction")
     }
 }
 
@@ -325,12 +309,20 @@ impl Request {
     }
 }
 
+/// How the wait for one reply ended.
+enum Wait {
+    Reply(Update),
+    Timeout,
+    Canceled,
+}
+
 impl Inner {
+    // Returns `None` when `cancel` fires.
     async fn transact(
         &self,
         cancel: &CancellationToken,
         request: Request,
-    ) -> Result<Update, Error> {
+    ) -> Option<Result<Update, Error>> {
         let Request {
             addr,
             kind,
@@ -343,7 +335,7 @@ impl Inner {
         let (node, channel, metrics) = {
             let state = self.state.lock().unwrap();
             let Some(node) = state.nodes.get(&addr).cloned() else {
-                return Err(Error::UnknownNode);
+                return Some(Err(Error::UnknownNode));
             };
             let channel = state.channels.get(&node.node.channel).cloned();
             let metrics = state.metrics.get(&addr).cloned().unwrap_or_default();
@@ -351,12 +343,12 @@ impl Inner {
         };
         let Some(channel) = channel else {
             metrics.record_outcome(operation, TransactionOutcome::NoRadio);
-            return Err(Error::NoRadio);
+            return Some(Err(Error::NoRadio));
         };
 
         let canceled = || {
             metrics.record_outcome(operation, TransactionOutcome::Canceled);
-            Err(Error::Canceled)
+            None
         };
         if cancel.is_cancelled() {
             return canceled();
@@ -414,7 +406,7 @@ impl Inner {
                 if sent {
                     self.drain(radio.as_ref(), drain_guard).await;
                 }
-                return Err(err);
+                return Some(Err(err));
             }
             sent = true;
             drain_guard = drain_guard.max(guard);
@@ -424,12 +416,11 @@ impl Inner {
                 .wait_for_reply(cancel, radio.as_ref(), addr, reg, want)
                 .await
             {
-                Err(err) => {
+                Wait::Canceled => {
                     self.drain(radio.as_ref(), drain_guard).await;
-                    metrics.record_outcome(operation, TransactionOutcome::Canceled);
-                    return Err(err);
+                    return canceled();
                 }
-                Ok(Some(update)) => {
+                Wait::Reply(update) => {
                     let outcome = if attempt == 0 {
                         TransactionOutcome::SuccessFirst
                     } else {
@@ -441,9 +432,9 @@ impl Inner {
                         // More than one request may have produced a valid reply.
                         self.drain(radio.as_ref(), drain_guard).await;
                     }
-                    return Ok(update);
+                    return Some(Ok(update));
                 }
-                Ok(None) => inc(&transaction.attempt_timeout),
+                Wait::Timeout => inc(&transaction.attempt_timeout),
             }
         }
 
@@ -452,7 +443,7 @@ impl Inner {
             return canceled();
         }
         metrics.record_outcome(operation, TransactionOutcome::Timeout);
-        Err(Error::Timeout)
+        Some(Err(Error::Timeout))
     }
 
     async fn wait_for_reply(
@@ -462,19 +453,19 @@ impl Inner {
         addr: [u8; ADDR_LEN],
         reg: u16,
         want: PacketType,
-    ) -> Result<Option<Update>, Error> {
+    ) -> Wait {
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
         loop {
             tokio::select! {
-                _ = cancel.cancelled() => return Err(Error::Canceled),
-                _ = &mut deadline => return Ok(None),
+                _ = cancel.cancelled() => return Wait::Canceled,
+                _ = &mut deadline => return Wait::Timeout,
                 packet = radio.recv() => {
                     let Some(packet) = packet else {
-                        return Ok(None);
+                        return Wait::Timeout;
                     };
                     if let Some(update) = self.inspect_packet(&packet, Some((addr, reg, want))) {
-                        return Ok(Some(update));
+                        return Wait::Reply(update);
                     }
                 }
             }

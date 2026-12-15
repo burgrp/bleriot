@@ -7,7 +7,6 @@ use bleriot_registry::{Error, Metadata, ProviderClient, RegisterUpdate, Value};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
-use tokio_util::sync::CancellationToken;
 
 use crate::server::{PATIENCE, Request, Response, Server};
 
@@ -44,7 +43,6 @@ fn metadata(value: Value) -> Metadata {
 async fn set_registers_sends_one_put() {
     let (server, mut requests) = recording_server(|_| Response::status(204)).await;
     let client = ProviderClient::new(&server.url).unwrap();
-    let cancel = CancellationToken::new();
     let updates = BTreeMap::from([
         (
             "temp".to_owned(),
@@ -64,7 +62,7 @@ async fn set_registers_sends_one_put() {
         ),
         ("bare".to_owned(), RegisterUpdate::default()),
     ]);
-    client.set_registers(&cancel, updates).await.unwrap();
+    client.set_registers(updates).await.unwrap();
 
     let request = next(&mut requests).await;
     assert_eq!(
@@ -86,11 +84,10 @@ async fn set_registers_sends_one_put() {
 async fn set_register_sends_one_register() {
     let (server, mut requests) = recording_server(|_| Response::status(204)).await;
     let client = ProviderClient::new(&server.url).unwrap();
-    let cancel = CancellationToken::new();
     let unit = metadata(json!({"unit": "C"}));
     let ttl = Some(Duration::from_secs(10));
     client
-        .set_register(&cancel, "temp", json!(25.5), unit, ttl)
+        .set_register("temp", json!(25.5), unit, ttl)
         .await
         .unwrap();
     assert_eq!(
@@ -107,10 +104,9 @@ async fn take_change_requests_query_and_decoding() {
         recording_server(|_| Response::requests(&[("temp", json!(30.0)), ("humidity", json!(70))]))
             .await;
     let client = ProviderClient::new(&server.url).unwrap();
-    let cancel = CancellationToken::new();
 
     let all = client
-        .take_change_requests(&cancel, [] as [&str; 0], Duration::ZERO)
+        .take_change_requests([] as [&str; 0], Duration::ZERO)
         .await
         .unwrap();
     assert_eq!(
@@ -127,7 +123,7 @@ async fn take_change_requests_query_and_decoding() {
     );
 
     client
-        .take_change_requests(&cancel, ["temp", "humidity"], Duration::ZERO)
+        .take_change_requests(["temp", "humidity"], Duration::ZERO)
         .await
         .unwrap();
     let request = next(&mut requests).await;
@@ -135,7 +131,7 @@ async fn take_change_requests_query_and_decoding() {
     assert!(request.query_all("wait").is_empty());
 
     client
-        .take_change_requests(&cancel, ["temp"], Duration::from_secs(30))
+        .take_change_requests(["temp"], Duration::from_secs(30))
         .await
         .unwrap();
     assert_eq!(
@@ -143,7 +139,7 @@ async fn take_change_requests_query_and_decoding() {
         "/provider?name=temp&wait=30s"
     );
     client
-        .take_change_requests(&cancel, ["temp"], Duration::from_micros(250))
+        .take_change_requests(["temp"], Duration::from_micros(250))
         .await
         .unwrap();
     assert_eq!(
@@ -162,8 +158,7 @@ async fn take_change_request_of_one_register() {
     })
     .await;
     let client = ProviderClient::new(&server.url).unwrap();
-    let cancel = CancellationToken::new();
-    let take = |name| client.take_change_request(&cancel, name, Duration::ZERO);
+    let take = |name| client.take_change_request(name, Duration::ZERO);
     assert_eq!(take("temp").await.unwrap(), Some(json!(30.0)));
     assert_eq!(take("off").await.unwrap(), Some(Value::Null));
     assert_eq!(take("missing").await.unwrap(), None);
@@ -172,12 +167,11 @@ async fn take_change_request_of_one_register() {
 /// Only 204 (PUT) and 200 (GET) succeed.
 #[tokio::test]
 async fn unexpected_statuses_are_errors() {
-    let cancel = CancellationToken::new();
     for status in [500, 400, 200] {
         let (server, _requests) = recording_server(move |_| Response::status(status)).await;
         let client = ProviderClient::new(&server.url).unwrap();
         let result = client
-            .set_register(&cancel, "temp", json!(25.5), Metadata::new(), None)
+            .set_register("temp", json!(25.5), Metadata::new(), None)
             .await;
         assert!(
             matches!(result, Err(Error::Status(code)) if code == status),
@@ -187,9 +181,7 @@ async fn unexpected_statuses_are_errors() {
     for status in [500, 204] {
         let (server, _requests) = recording_server(move |_| Response::status(status)).await;
         let client = ProviderClient::new(&server.url).unwrap();
-        let result = client
-            .take_change_requests(&cancel, ["temp"], Duration::ZERO)
-            .await;
+        let result = client.take_change_requests(["temp"], Duration::ZERO).await;
         assert!(
             matches!(result, Err(Error::Status(code)) if code == status),
             "GET {status}: {result:?}"
@@ -201,9 +193,7 @@ async fn unexpected_statuses_are_errors() {
     })
     .await;
     let client = ProviderClient::new(&server.url).unwrap();
-    let result = client
-        .take_change_requests(&cancel, ["temp"], Duration::ZERO)
-        .await;
+    let result = client.take_change_requests(["temp"], Duration::ZERO).await;
     assert!(matches!(result, Err(Error::Decode(_))), "{result:?}");
 }
 
@@ -215,11 +205,7 @@ async fn unreachable_registry_is_a_request_error() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
     let client = ProviderClient::new(&url).unwrap();
-    let cancel = CancellationToken::new();
-    let error = client
-        .set_registers(&cancel, BTreeMap::new())
-        .await
-        .unwrap_err();
+    let error = client.set_registers(BTreeMap::new()).await.unwrap_err();
     assert!(
         matches!(&error, Error::Request(source) if source.is_connect()),
         "{error:?}"
@@ -230,7 +216,7 @@ async fn unreachable_registry_is_a_request_error() {
         .any(|cause| cause.kind() == std::io::ErrorKind::ConnectionRefused);
     assert!(refused, "{error:?}");
     let error = client
-        .take_change_requests(&cancel, ["a"], Duration::ZERO)
+        .take_change_requests(["a"], Duration::ZERO)
         .await
         .unwrap_err();
     assert!(
@@ -245,15 +231,12 @@ fn malformed_url_is_rejected() {
     assert!(matches!(result, Err(Error::InvalidUrl(_))), "{result:?}");
 }
 
-/// Cancelling aborts the HTTP exchange, which the server sees as a
-/// disconnect.
+/// Dropping a request future aborts the HTTP exchange, which the server sees
+/// as a disconnect.
 #[tokio::test]
-async fn cancellation_aborts_the_request() {
+async fn dropping_the_future_aborts_the_request() {
     let (gone_tx, mut gone_rx) = mpsc::unbounded_channel();
-    let received = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = std::sync::Arc::clone(&received);
     let server = Server::start(move |_request, gone| {
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let gone_tx = gone_tx.clone();
         async move {
             gone.cancelled().await;
@@ -263,29 +246,17 @@ async fn cancellation_aborts_the_request() {
     })
     .await;
     let client = ProviderClient::new(&server.url).unwrap();
-    let cancel = CancellationToken::new();
-    let canceller = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        canceller.cancel();
-    });
     let started = Instant::now();
-    let result = client
-        .set_register(&cancel, "temp", json!(1), Metadata::new(), None)
-        .await;
-    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    let result = timeout(
+        Duration::from_millis(100),
+        client.set_register("temp", json!(1), Metadata::new(), None),
+    )
+    .await;
+    assert!(result.is_err(), "the request completed: {result:?}");
     assert!(started.elapsed() < Duration::from_secs(2));
     timeout(PATIENCE, gone_rx.recv())
         .await
         .expect("server did not see the abort");
-
-    // An already cancelled token sends nothing.
-    let result = client
-        .take_change_requests(&cancel, ["temp"], Duration::from_secs(30))
-        .await;
-    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 /// There is no client-side request timeout: a long poll lasts as long as the
@@ -298,9 +269,8 @@ async fn long_poll_is_not_cut_short() {
     })
     .await;
     let client = ProviderClient::new(&server.url).unwrap();
-    let cancel = CancellationToken::new();
     let requests = client
-        .take_change_requests(&cancel, ["temp"], Duration::from_secs(30))
+        .take_change_requests(["temp"], Duration::from_secs(30))
         .await
         .unwrap();
     assert_eq!(requests.get("temp"), Some(&json!(1)));
@@ -315,18 +285,14 @@ async fn base_url_path_prefix_is_kept() {
     })
     .await;
     let client = ProviderClient::new(&format!("{}/api/v1/", server.url)).unwrap();
-    let cancel = CancellationToken::new();
-    client
-        .set_registers(&cancel, BTreeMap::new())
-        .await
-        .unwrap();
+    client.set_registers(BTreeMap::new()).await.unwrap();
     let request = next(&mut requests).await;
     assert_eq!(
         (request.target.as_str(), request.json()),
         ("/api/v1/provider", json!({"registers": {}}))
     );
     client
-        .take_change_requests(&cancel, ["a b"], Duration::from_millis(1500))
+        .take_change_requests(["a b"], Duration::from_millis(1500))
         .await
         .unwrap();
     assert_eq!(

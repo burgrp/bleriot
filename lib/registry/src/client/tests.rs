@@ -7,6 +7,11 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+/// The error of a fake transport whose test no longer answers.
+fn test_gone() -> Error {
+    Error::Status(StatusCode::SERVICE_UNAVAILABLE)
+}
+
 /// A publication seen by the fake transport; the test answers it.
 struct PublishCall {
     name: String,
@@ -66,8 +71,8 @@ impl Transport for FakeTransport {
                 at: Instant::now(),
                 reply,
             };
-            self.publishes.send(call).map_err(|_| Error::Cancelled)?;
-            response.await.unwrap_or(Err(Error::Cancelled))
+            self.publishes.send(call).map_err(|_| test_gone())?;
+            response.await.unwrap_or(Err(test_gone()))
         })
     }
 
@@ -84,8 +89,8 @@ impl Transport for FakeTransport {
                 at: Instant::now(),
                 reply,
             };
-            self.polls.send(call).map_err(|_| Error::Cancelled)?;
-            response.await.unwrap_or(Err(Error::Cancelled))
+            self.polls.send(call).map_err(|_| test_gone())?;
+            response.await.unwrap_or(Err(test_gone()))
         })
     }
 }

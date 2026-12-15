@@ -14,17 +14,15 @@ use bleriot_site::engine::Update;
 use harness::{
     Harness, NODE_ADDR, SPREAD_CONFIGS, TAG_SETTING, TAG_TEMP, TAG_UNKNOWN, WAIT_TIMEOUT,
 };
-use tokio_util::sync::CancellationToken;
 
 // Runs `test` once per spreading factor, each with a new harness on that
 // factor's channel.
-async fn for_each_spread<F: AsyncFn(&Harness, &CancellationToken)>(test: F) {
+async fn for_each_spread<F: AsyncFn(&Harness)>(test: F) {
     for sc in &SPREAD_CONFIGS {
         let Some(harness) = Harness::setup(sc).await else {
             return;
         };
-        let cancel = CancellationToken::new();
-        let deadline = tokio::time::timeout(WAIT_TIMEOUT, test(&harness, &cancel)).await;
+        let deadline = tokio::time::timeout(WAIT_TIMEOUT, test(&harness)).await;
         harness.shutdown().await;
         deadline.unwrap_or_else(|_| panic!("{}: timed out after {WAIT_TIMEOUT:?}", sc.name));
     }
@@ -32,13 +30,9 @@ async fn for_each_spread<F: AsyncFn(&Harness, &CancellationToken)>(test: F) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn get() {
-    for_each_spread(async |h: &Harness, cancel: &CancellationToken| {
+    for_each_spread(async |h: &Harness| {
         h.device.seed(TAG_TEMP, 2137);
-        let update = h
-            .engine
-            .get(cancel, NODE_ADDR, TAG_TEMP)
-            .await
-            .expect("get");
+        let update = h.engine.get(NODE_ADDR, TAG_TEMP).await.expect("get");
         assert_eq!(
             update,
             Update {
@@ -52,12 +46,8 @@ async fn get() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn get_unknown_is_null() {
-    for_each_spread(async |h: &Harness, cancel: &CancellationToken| {
-        let update = h
-            .engine
-            .get(cancel, NODE_ADDR, TAG_UNKNOWN)
-            .await
-            .expect("get");
+    for_each_spread(async |h: &Harness| {
+        let update = h.engine.get(NODE_ADDR, TAG_UNKNOWN).await.expect("get");
         assert!(update.null, "get unknown tag = {update:?}, want null");
     })
     .await;
@@ -65,16 +55,12 @@ async fn get_unknown_is_null() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn set_then_get() {
-    for_each_spread(async |h: &Harness, cancel: &CancellationToken| {
+    for_each_spread(async |h: &Harness| {
         h.engine
-            .set(cancel, NODE_ADDR, TAG_SETTING, 555)
+            .set(NODE_ADDR, TAG_SETTING, 555)
             .await
             .expect("set");
-        let update = h
-            .engine
-            .get(cancel, NODE_ADDR, TAG_SETTING)
-            .await
-            .expect("get");
+        let update = h.engine.get(NODE_ADDR, TAG_SETTING).await.expect("get");
         assert_eq!(
             update,
             Update {
@@ -88,17 +74,13 @@ async fn set_then_get() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn set_null_clears() {
-    for_each_spread(async |h: &Harness, cancel: &CancellationToken| {
+    for_each_spread(async |h: &Harness| {
         h.device.seed(TAG_SETTING, 12);
         h.engine
-            .set_null(cancel, NODE_ADDR, TAG_SETTING)
+            .set_null(NODE_ADDR, TAG_SETTING)
             .await
             .expect("set null");
-        let update = h
-            .engine
-            .get(cancel, NODE_ADDR, TAG_SETTING)
-            .await
-            .expect("get");
+        let update = h.engine.get(NODE_ADDR, TAG_SETTING).await.expect("get");
         assert!(update.null, "get after set null = {update:?}, want null");
     })
     .await;

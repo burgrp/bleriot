@@ -511,6 +511,6 @@ fn public_types_and_futures_are_thread_safe() {
     let cancel = CancellationToken::new();
     let ttl = Duration::from_secs(1);
     assert_send(&client.provide(cancel.clone(), "a", Value::Null, Metadata::new(), ttl));
-    assert_send(&wire.set_registers(&cancel, std::collections::BTreeMap::new()));
-    assert_send(&wire.take_change_requests(&cancel, ["a"], Duration::ZERO));
+    assert_send(&wire.set_registers(std::collections::BTreeMap::new()));
+    assert_send(&wire.take_change_requests(["a"], Duration::ZERO));
 }

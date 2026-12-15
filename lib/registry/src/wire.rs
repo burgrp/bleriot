@@ -3,13 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::{StatusCode, Url};
 use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
 
 use crate::client::{BoxFuture, Transport};
 use crate::{Error, Metadata, Value};
@@ -110,12 +108,10 @@ impl ProviderClient {
     /// # Errors
     ///
     /// [`Error::TtlTooLarge`] before sending, [`Error::Request`] for transport
-    /// failures, [`Error::Status`] for any other status, and
-    /// [`Error::Cancelled`] when `cancel` fires first (the request is then
-    /// aborted).
+    /// failures, and [`Error::Status`] for any other status. Dropping the
+    /// returned future aborts the request.
     pub async fn set_registers(
         &self,
-        cancel: &CancellationToken,
         updates: BTreeMap<String, RegisterUpdate>,
     ) -> Result<(), Error> {
         let registers = updates
@@ -126,7 +122,7 @@ impl ProviderClient {
             })
             .collect::<Result<_, Error>>()?;
         let body = PutRequest { registers };
-        cancellable(cancel, self.put(&body)).await
+        self.put(&body).await
     }
 
     /// Publishes one register; see [`Self::set_registers`].
@@ -136,7 +132,6 @@ impl ProviderClient {
     /// As for [`Self::set_registers`].
     pub async fn set_register(
         &self,
-        cancel: &CancellationToken,
         name: &str,
         value: Value,
         metadata: Metadata,
@@ -146,7 +141,7 @@ impl ProviderClient {
         let body = PutRequest {
             registers: BTreeMap::from([(name, register)]),
         };
-        cancellable(cancel, self.put(&body)).await
+        self.put(&body).await
     }
 
     /// Takes pending consumer change requests with `GET /provider`; the
@@ -160,11 +155,10 @@ impl ProviderClient {
     /// # Errors
     ///
     /// [`Error::Request`] for transport failures, [`Error::Status`] unless
-    /// `200 OK`, [`Error::Decode`] for a body that is not a change-request
-    /// response, and [`Error::Cancelled`].
+    /// `200 OK`, and [`Error::Decode`] for a body that is not a change-request
+    /// response. Dropping the returned future aborts the request.
     pub async fn take_change_requests<I, S>(
         &self,
-        cancel: &CancellationToken,
         names: I,
         wait: Duration,
     ) -> Result<BTreeMap<String, Value>, Error>
@@ -173,7 +167,7 @@ impl ProviderClient {
         S: AsRef<str>,
     {
         let url = self.change_requests_url(names, wait);
-        cancellable(cancel, self.get(url)).await
+        self.get(url).await
     }
 
     /// Takes the pending change request of one register; `None` when there is
@@ -184,11 +178,10 @@ impl ProviderClient {
     /// As for [`Self::take_change_requests`].
     pub async fn take_change_request(
         &self,
-        cancel: &CancellationToken,
         name: &str,
         wait: Duration,
     ) -> Result<Option<Value>, Error> {
-        let mut requests = self.take_change_requests(cancel, [name], wait).await?;
+        let mut requests = self.take_change_requests([name], wait).await?;
         Ok(requests.remove(name))
     }
 
@@ -341,18 +334,6 @@ fn decode_change_requests(body: &[u8]) -> Result<BTreeMap<String, Value>, Error>
         .into_iter()
         .map(|(name, request)| (name, request.value))
         .collect())
-}
-
-/// Runs `operation` unless `cancel` fires first, which drops (aborts) it.
-async fn cancellable<T>(
-    cancel: &CancellationToken,
-    operation: impl Future<Output = Result<T, Error>>,
-) -> Result<T, Error> {
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => Err(Error::Cancelled),
-        result = operation => result,
-    }
 }
 
 #[cfg(test)]

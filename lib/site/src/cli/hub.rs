@@ -543,17 +543,16 @@ mod tests {
         .unwrap();
         let names: Vec<&str> = nodes.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, ["kitchen", "other"]);
-        let cancel = CancellationToken::new();
         assert!(matches!(
-            engine.get(&cancel, disabled.address, 1).await,
+            engine.get(disabled.address, 1).await,
             Err(engine::Error::UnknownNode)
         ));
         assert!(matches!(
-            engine.set(&cancel, disabled.address, 1, 1).await,
+            engine.set(disabled.address, 1, 1).await,
             Err(engine::Error::UnknownNode)
         ));
         assert!(matches!(
-            engine.get(&cancel, enabled.address, 1).await,
+            engine.get(enabled.address, 1).await,
             Err(engine::Error::NoRadio)
         ));
     }

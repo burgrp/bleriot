@@ -39,59 +39,38 @@ pub type Metadata = Map<String, Value>;
 /// The update sender and the change-request receiver of one provided register.
 pub type Provided = (mpsc::Sender<Value>, mpsc::Receiver<Value>);
 
-/// The engine surface the bridge needs.
+/// The engine surface the bridge needs. Dropping a returned future cancels
+/// the transaction.
 pub trait Transactor: Send + Sync + 'static {
     /// Reads a register.
-    fn get<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
-        addr: [u8; ADDR_LEN],
-        reg: u16,
-    ) -> BoxFuture<'a, Result<Update, engine::Error>>;
+    fn get(&self, addr: [u8; ADDR_LEN], reg: u16) -> BoxFuture<'_, Result<Update, engine::Error>>;
     /// Assigns a register.
-    fn set<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
+    fn set(
+        &self,
         addr: [u8; ADDR_LEN],
         reg: u16,
         value: i32,
-    ) -> BoxFuture<'a, Result<(), engine::Error>>;
+    ) -> BoxFuture<'_, Result<(), engine::Error>>;
     /// Clears a register.
-    fn set_null<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
-        addr: [u8; ADDR_LEN],
-        reg: u16,
-    ) -> BoxFuture<'a, Result<(), engine::Error>>;
+    fn set_null(&self, addr: [u8; ADDR_LEN], reg: u16) -> BoxFuture<'_, Result<(), engine::Error>>;
 }
 
 impl Transactor for Engine {
-    fn get<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
-        addr: [u8; ADDR_LEN],
-        reg: u16,
-    ) -> BoxFuture<'a, Result<Update, engine::Error>> {
-        Box::pin(Engine::get(self, cancel, addr, reg))
+    fn get(&self, addr: [u8; ADDR_LEN], reg: u16) -> BoxFuture<'_, Result<Update, engine::Error>> {
+        Box::pin(Engine::get(self, addr, reg))
     }
 
-    fn set<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
+    fn set(
+        &self,
         addr: [u8; ADDR_LEN],
         reg: u16,
         value: i32,
-    ) -> BoxFuture<'a, Result<(), engine::Error>> {
-        Box::pin(Engine::set(self, cancel, addr, reg, value))
+    ) -> BoxFuture<'_, Result<(), engine::Error>> {
+        Box::pin(Engine::set(self, addr, reg, value))
     }
 
-    fn set_null<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
-        addr: [u8; ADDR_LEN],
-        reg: u16,
-    ) -> BoxFuture<'a, Result<(), engine::Error>> {
-        Box::pin(Engine::set_null(self, cancel, addr, reg))
+    fn set_null(&self, addr: [u8; ADDR_LEN], reg: u16) -> BoxFuture<'_, Result<(), engine::Error>> {
+        Box::pin(Engine::set_null(self, addr, reg))
     }
 }
 
@@ -289,11 +268,11 @@ impl PolledNode {
         }
 
         let register = &self.node.descriptor.registers[index];
-        if let Ok(update) = bridge
-            .tx
-            .get(&self.cancel, self.node.address, register.id)
-            .await
-        {
+        let result = tokio::select! {
+            result = bridge.tx.get(self.node.address, register.id) => result,
+            _ = self.cancel.cancelled() => return,
+        };
+        if let Ok(update) = result {
             self.note_success();
             let value = match register_value(register, update) {
                 Ok(value) => value,
@@ -501,20 +480,26 @@ impl Inner {
             return;
         }
         let address = job.node.address;
-        let result = if request.is_null() {
-            self.tx
-                .set_null(&job.cancel, address, register.id)
-                .await
-                .map_err(BoxError::from)
-        } else {
-            match register.encode(&request) {
-                Ok(wire) => self
-                    .tx
-                    .set(&job.cancel, address, register.id, wire)
+        let set = async {
+            if request.is_null() {
+                self.tx
+                    .set_null(address, register.id)
                     .await
-                    .map_err(BoxError::from),
-                Err(err) => Err(err),
+                    .map_err(BoxError::from)
+            } else {
+                match register.encode(&request) {
+                    Ok(wire) => self
+                        .tx
+                        .set(address, register.id, wire)
+                        .await
+                        .map_err(BoxError::from),
+                    Err(err) => Err(err),
+                }
             }
+        };
+        let result = tokio::select! {
+            result = set => result,
+            _ = job.cancel.cancelled() => return,
         };
         match result {
             Ok(()) => job.note_success(),

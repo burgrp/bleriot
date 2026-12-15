@@ -175,7 +175,7 @@ async fn engine_and_node_runtime_interoperate() {
 
     let started = Instant::now();
     assert_eq!(
-        engine.get(&cancel, NODE, 1).await.unwrap(),
+        engine.get(NODE, 1).await.unwrap(),
         Update {
             value: 2137,
             null: false
@@ -186,13 +186,13 @@ async fn engine_and_node_runtime_interoperate() {
         "node replied before the reply guard"
     );
     assert!(
-        engine.get(&cancel, NODE, 99).await.unwrap().null,
+        engine.get(NODE, 99).await.unwrap().null,
         "unknown tag is not null"
     );
 
-    engine.set(&cancel, NODE, 2, -555).await.unwrap();
+    engine.set(NODE, 2, -555).await.unwrap();
     assert_eq!(
-        engine.get(&cancel, NODE, 2).await.unwrap(),
+        engine.get(NODE, 2).await.unwrap(),
         Update {
             value: -555,
             null: false
@@ -200,9 +200,9 @@ async fn engine_and_node_runtime_interoperate() {
     );
     assert_eq!(device.0.lock().unwrap().get(&2), Some(&Some(-555)));
 
-    engine.set_null(&cancel, NODE, 2).await.unwrap();
+    engine.set_null(NODE, 2).await.unwrap();
     assert!(
-        engine.get(&cancel, NODE, 2).await.unwrap().null,
+        engine.get(NODE, 2).await.unwrap().null,
         "set null did not clear"
     );
 
@@ -219,7 +219,7 @@ async fn node_with_wrong_key_times_out() {
     let stop = Arc::new(AtomicBool::new(false));
     let node = spawn_node(&air, [8; 16], MemDevice::default(), stop.clone());
 
-    let err = engine.get(&cancel, NODE, 1).await.unwrap_err();
+    let err = engine.get(NODE, 1).await.unwrap_err();
     assert!(matches!(err, engine::Error::Timeout), "{err}");
 
     stop.store(true, Ordering::Relaxed);

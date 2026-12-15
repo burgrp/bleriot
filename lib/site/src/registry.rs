@@ -62,11 +62,10 @@ impl bridge::Registry for Client {
 }
 
 impl DiagnosticBatchRegistry for ProviderClient {
-    fn set_registers<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
+    fn set_registers(
+        &self,
         updates: BTreeMap<String, DiagUpdate>,
-    ) -> BoxFuture<'a, Result<(), BoxError>> {
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
         let updates = updates
             .into_iter()
             .map(|(name, update)| {
@@ -80,7 +79,7 @@ impl DiagnosticBatchRegistry for ProviderClient {
                 )
             })
             .collect();
-        Box::pin(async move { Ok(ProviderClient::set_registers(self, cancel, updates).await?) })
+        Box::pin(async move { Ok(ProviderClient::set_registers(self, updates).await?) })
     }
 }
 
