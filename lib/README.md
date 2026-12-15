@@ -2,16 +2,18 @@
 
 Hardware-independent specification for the BleRiot IoT register protocol.
 
-> This is also the README of the [`lib`](.) module
-> (`github.com/burgrp/bleriot/lib`), the single library that implements this
-> specification. The module is split into:
+> This is also the README of the [`lib`](.) directory. It holds the Rust
+> crates that implement this specification:
 >
-> - [`shared`](shared) — neutral, dependency-free, build-tag-free packages used by
->   both firmware and host: `protocol` (packet codec + XTEA, §4–§8), `config`
->   (identity primitives and constants, §11.5), `inventory` (the
->   inventory-as-code model, §11), and `puya` (PY32 chip profiles and memory maps).
-> - [`node`](node) — the firmware-side runtime (receive/dispatch loop, §7–§8).
-> - [`site`](site) — the host hub library; see [site/README.md](site/README.md).
+> - [`shared`](shared) (`bleriot-shared`) — a `no_std` crate for firmware and
+>   host: `protocol` (packet codec and XTEA, §4–§8), `config` (identity
+>   primitives and constants, §11.5), `firmware` (firmware manifests), and `puya`
+>   (PY32 chip profiles and memory maps). Its `std` feature adds `inventory`
+>   (the inventory-as-code model, §11), `conversion`, and `literal`.
+> - [`node`](node) (`bleriot-node`) — the firmware-side runtime (receive and
+>   dispatch loop, §7–§8) and the PAN211x transport.
+> - [`site`](site) (`bleriot-site`) — the host hub library; see
+>   [site/README.md](site/README.md).
 
 ---
 
@@ -63,30 +65,25 @@ filtered by the radio and is not repeated in the PDU.
 
 ### Node Radio Recovery
 
-The [`node/pan211x`](node/pan211x) adapter reinitializes the radio after
-30 seconds without a locally completed reply transmission. Transmission
-does not confirm delivery to the hub. The adapter marks the node offline
-and lets the application complete one poll before initialization.
-After an initialization failure, including at startup, it waits five
-seconds before the next attempt.
+The PAN211x transport ([`node/src/pan211x.rs`](node/src/pan211x.rs))
+reinitializes the radio after 30 seconds without a locally completed reply
+transmission. Transmission does not confirm delivery to the hub. The transport
+marks the node offline and lets the application complete one poll before
+initialization. After an initialization failure, including at startup, it waits
+five seconds before the next attempt.
 
-`StartNodeWithRecoveryHook` lets the application make its outputs safe
-before recovery. `StartNode` does not add this step. The adapter reuses
-the driver and SPI interface. Recovery needs no additional goroutine
-or allocation. It reports only lost contact after a successful
-transmission and the first error in each series of initialization failures.
+After the runtime marks the node offline, it calls
+`Device::before_radio_recovery`, so the application can make its outputs safe
+before recovery. The default implementation does nothing. The transport reuses
+the driver and the SPI bus. Recovery needs no additional task or allocation.
+With the `rtt` feature, the transport reports only lost contact after a
+successful transmission and the first error in each series of initialization
+failures.
 
-Release `lib/v1.14.0` uses the released PAN211x driver `v1.0.2`.
-The driver also returns an RX restoration error after successful transmission.
-Tests passed with `GOWORK=off go test ./...`.
-Because the public checksum database returned a temporary 404, the owner
-approved direct downloads with `GOPROXY=direct`.
-Only the affected commands used
-`GONOSUMDB=github.com/burgrp/tinygo-drivers/pan211x`.
-The downloaded version matches commit
-`ab7f29e650a17a392c67b007aeac0dea270dea1c`; `go.sum` contains its checksums.
-The public database did not verify the initial checksum.
-The commands did not change persistent Go settings.
+The [PAN211x driver](../drivers/pan211x) is a Rust port of the TinyGo driver
+`pan211x/v1.0.2`. Golden tests check that its register traffic is the same as
+the traffic of the Go driver. The driver also returns an RX restoration error
+after a successful transmission.
 
 ---
 
@@ -314,7 +311,7 @@ The protocol carries registers as bare `uint16` IDs on the wire (§4). Names,
 types, access modes, conversions, and metadata are **hub-side knowledge** and are deliberately
 absent from the wire format for performance and memory reasons. The mapping
 between wire IDs and named, typed registers lives in the host as
-**inventory-as-code**: a Go program that the host library compiles and runs.
+**inventory-as-code**: a Rust program that links the host library.
 There is no runtime descriptor exchange or generated register descriptor. The
 only generated artifact is the firmware entry point that bakes in one inventory
 instance's identity and config (§11.5).
@@ -327,122 +324,124 @@ node-identity path (baked into the firmware image).
 
 | Concept | Role | Source of truth | Carries wire IDs? |
 |---------|------|-----------------|-------------------|
-| **Device type** | A reusable, named register table (`Name` + `Registers`). Defines register *names*, tags, types, access modes, conversions, and metadata. | Hand-authored Go (device-type module's `Type()`) | Yes (tags) |
-| **Instance** | One physical device: its name, address, key, channel, device type, optional online timeout, Registry name mappings, and config. Describes *what a node is and where it is*. | Hand-authored Go (the site inventory) | n/a |
+| **Device type** | A reusable, named register table (`name` + `registers`). Defines register *names*, tags, types, access modes, conversions, and metadata. | Hand-authored Rust (for example the `device_type()` function of a device-type crate) | Yes (tags) |
+| **Instance** | One physical device: its name, address, key, channel, device type, optional online timeout, Registry name mappings, and config. Describes *what a node is and where it is*. | Hand-authored Rust (the site inventory) | n/a |
 | **Node identity** | The node's random `address` (§3) and shared `key` (§5). Per-device; the key is secret. | Generated by `bleriot node new`, stored in inventory, and baked into firmware (§11.5) | n/a |
 
 The single most important rule: **a register's wire identity is its hand-assigned
-`Tag`** (a `uint16`, like a protobuf field number) — unique and non-zero within a
+`tag`** (a `u16`, like a protobuf field number) — unique and non-zero within a
 device type, and **never reused** once retired. Because tags are stable by
 construction, firmware and host cannot drift: reordering or extending a register
 table never changes any existing register's wire ID.
 
 ```
-device type (Go)                    ──┐
+device type (Rust)                  ──┐
  (tag, name, access, conversion)      │
                                       ├─► host runtime ──► Registry bridge
-instance (Go)                         │
+instance (Rust)                       │
  (address, key, channel, online timeout, names, config) ─┘
 ```
 
 The wire format (§4) and the node-side protocol logic operate on a flat `uint16`
-REG. The host maps each register's `Tag` to the `uint16` carried on the wire
-(`REG = Tag`); the firmware likewise knows its registers by tag.
+REG. The host maps each register's `tag` to the `uint16` carried on the wire
+(`REG = tag`); the firmware likewise knows its registers by tag.
 
 ### 11.2 Device Type
 
-A device type is a reusable register table, authored as Go source in the
-device-type module and returned by its `Type()` function. Register names and
-tags are unique within the type.
+A device type is a reusable register table, authored as Rust source in a
+device-type crate, for example as the value of its `device_type()` function.
+Register names and tags are unique within the type.
 
-| Field      | Type                 | Description                                                  |
-|------------|----------------------|-------------------------------------------------------------|
-| name       | string               | Device-type name (e.g. `bob`)                               |
-| registers  | list<Register>       | Register table (see §11.3)                                  |
-| chip       | `inventory.Chip`     | TinyGo/pyOCD tool targets                                    |
-| firmware   | `firmware.Manifest`  | Importable runtime and board-owned build/flash policy        |
+| Field      | Type                         | Description                                          |
+|------------|------------------------------|------------------------------------------------------|
+| name       | `String`                     | Device-type name (e.g. `bob`)                        |
+| registers  | `Vec<Register>`              | Register table (see §11.3)                           |
+| chip       | `firmware::Chip`             | Rust target triple and pyOCD tool targets            |
+| firmware   | `Option<firmware::Manifest>` | Firmware crate and board-owned build and flash policy |
 
 ### 11.3 Register
 
 | Field      | Type                       | Description                                                   |
 |------------|----------------------------|---------------------------------------------------------------|
-| tag        | uint16                     | Permanent wire identity: unique, non-zero, never reused       |
-| name       | string                     | Register name, unique within the device type                  |
-| type       | enum                       | Registry-facing `int`, `float`, or `bool`                     |
-| readOnly   | bool                       | Ignore all Registry writes when true                          |
-| conversion | `inventory.Conversion`     | Optional raw-to-Registry and Registry-to-raw functions        |
-| metadata   | map<string,string>         | Key-value pairs merged into the hub's register record         |
+| tag        | `u16`                      | Permanent wire identity: unique, non-zero, never reused       |
+| name       | `String`                   | Register name, unique within the device type                  |
+| typ        | `RegType`                  | Registry-facing `Int`, `Float`, or `Bool`                     |
+| read_only  | `bool`                     | Ignore all Registry writes when true                          |
+| conversion | `Conversion`               | Optional raw-to-Registry and Registry-to-raw functions        |
+| metadata   | `BTreeMap<String, String>` | Key-value pairs merged into the hub's register record         |
 
-All registers carry `int32` on the wire (§4). `type`, `readOnly`, and
-`conversion` are hub-side only: the node always sends and receives raw `int32`.
-They are ordinary Go values in the device type's `Type()` function; they are not
-serialized into the generated firmware entry point or sent over the radio.
+All registers carry `int32` on the wire (§4). `typ`, `read_only`, and
+`conversion` are hub-side only: the node always sends and receives raw `i32`.
+They are ordinary Rust values in the device type; they are not serialized into
+the generated firmware entry point or sent over the radio.
 
-`Conversion` contains two functions:
+`Conversion` contains two optional functions:
 
 | Function | Direction | Contract |
 |----------|-----------|----------|
-| `Decode func(int32) (any, error)` | node raw value → Registry value | Called for successful non-NULL GETs |
-| `Encode func(any) (int32, error)` | Registry request → node raw value | Called before a non-NULL SET |
+| `decode: Fn(i32) -> Result<Value, ConversionError>` | node raw value → Registry value | Called for successful non-NULL GETs |
+| `encode: Fn(&Value) -> Result<i32, ConversionError>` | Registry request → node raw value | Called before a non-NULL SET |
 
-The zero `Conversion` selects the natural conversion for `type`: `int32` maps
-to `int64`, nonzero maps to `bool`, and `int32` maps to `float64`. A writable
-custom conversion must provide both `Decode` and `Encode`. A read-only register
-may provide `Decode` alone and must not provide `Encode`; it may also use the
-zero conversion for default decoding. Inventory validation rejects every other
-combination. The hub ignores all consumer writes to a read-only register,
+`Value` is a `serde_json::Value`. The default `Conversion` selects the natural
+conversion for `typ`: `Int` maps the raw value to a JSON integer, `Bool` maps
+nonzero to `true`, and `Float` maps the raw value to a JSON float. A writable
+custom conversion must provide both `decode` and `encode`. A read-only register
+may provide `decode` alone and must not provide `encode`; it may also use the
+default conversion for default decoding. Inventory validation rejects every
+other combination. The hub ignores all consumer writes to a read-only register,
 including NULL writes, and publishes `readOnly: true` in its Registry metadata.
-The firmware's `Device.Write` should still ignore that tag so the node enforces
+The firmware's `Device::write` should still ignore that tag so the node enforces
 the same hardware policy independently.
 
-A NULL node value bypasses `Decode` and is published as `nil`. If `Decode`
+A NULL node value bypasses `decode` and is published as `null`. If `decode`
 returns an error for a non-NULL raw value, the bridge logs the raw value and
-also publishes `nil`. The node did answer, so this is not treated as transport
+also publishes `null`. The node did answer, so this is not treated as transport
 loss.
 
-The [`shared/conversion`](shared/conversion) package supplies invertible linear
-factories. `Scale(factor)` exposes `raw*factor`; `Linear(factor, offset)` exposes
-`raw*factor+offset`. Encoding performs the inverse, rounds to the nearest raw
-integer, and saturates at the `int32` limits. For example, a writable
+The [`conversion`](shared/src/conversion.rs) module supplies invertible linear
+factories. `scale(factor)` exposes `raw*factor`; `linear(factor, offset)`
+exposes `raw*factor+offset`. Encoding performs the inverse, rounds to the
+nearest raw integer, and saturates at the `i32` limits. For example, a writable
 temperature stored in hundredths of a degree can expose degrees directly:
 
-```go
-inventory.Register{
-  Tag:        4,
-  Name:       "setpoint",
-  Type:       inventory.TypeFloat,
-  Conversion: conversion.Scale(0.01),
+```rust
+Register {
+    tag: 4,
+    name: "setpoint".into(),
+    typ: RegType::Float,
+    conversion: conversion::scale(0.01),
+    ..Register::default()
 }
 ```
 
 Nonlinear one-way conversions can keep sensor mathematics off the node. The
-[`shared/conversion/ntc`](shared/conversion/ntc) package implements the NTC beta
-equation and exposes degrees Celsius from a raw ADC code:
+[`conversion::ntc`](shared/src/conversion/ntc.rs) module implements the NTC
+beta equation and exposes degrees Celsius from a raw ADC code:
 
-```go
-inventory.Register{
-  Tag:      5,
-  Name:     "temperature",
-  Type:     inventory.TypeFloat,
-  ReadOnly: true,
-  Conversion: ntc.Beta(ntc.BetaParams{
-    ADCMax:              4095,
-    FixedResistance:     10_000,
-    NominalResistance:   10_000,
-    NominalTemperatureC: 25,
-    Beta:                3950,
-    Position:            ntc.ThermistorLowSide,
-  }),
-  Metadata: map[string]string{"unit": "celsius"},
+```rust
+Register {
+    tag: 5,
+    name: "temperature".into(),
+    typ: RegType::Float,
+    read_only: true,
+    conversion: ntc::beta(ntc::BetaParams {
+        adc_max: 4095,
+        fixed_resistance: 10_000.0,
+        nominal_resistance: 10_000.0,
+        nominal_temperature_c: 25.0,
+        beta: 3950.0,
+        position: ntc::Position::LowSide,
+    }),
+    metadata: BTreeMap::from([("unit".into(), "celsius".into())]),
 }
 ```
 
-`ThermistorLowSide` means `Vref -- fixed -- ADC -- NTC -- ground`;
-`ThermistorHighSide` means `Vref -- NTC -- ADC -- fixed -- ground`. The factory
+`Position::LowSide` means `Vref -- fixed -- ADC -- NTC -- ground`;
+`Position::HighSide` means `Vref -- NTC -- ADC -- fixed -- ground`. The factory
 assumes the divider supply is the ADC reference, so the measurement is
-ratiometric. Fixed parameters are checked when `Beta` is called. Raw endpoint
-codes (`0` and `ADCMax`) return a decode error because they imply zero or
-infinite thermistor resistance.
+ratiometric. `beta` checks the fixed parameters and panics if they do not
+describe a valid divider. Raw endpoint codes (`0` and `adc_max`) return a decode
+error because they imply zero or infinite thermistor resistance.
 
 By default, the register name is scoped by the device instance name when
 published to the Registry: instance `kitchen` + register `temperature` →
@@ -450,19 +449,18 @@ published to the Registry: instance `kitchen` + register `temperature` →
 device type.
 
 An instance may replace selected defaults with arbitrary complete Registry
-names through `inventory.RegistryNames`, a defined `map[uint16]string` type.
+names through its `registry_names` field, a `BTreeMap<u16, String>`.
 Keys are permanent register tags rather than driver names, so a mapping remains
 attached to the same wire register if the driver-facing name changes. Omitted
 tags retain the default name; a mapping replaces the default rather than
 publishing an alias:
 
-```go
-inventory.Instance{
-  Name: "ssr5a",
-  Type: ssr5a.Type(config),
-  RegistryNames: inventory.RegistryNames{
-    ssr5a.RegChannel1: "zones.kitchen.valves.radiator",
-  },
+```rust
+Instance {
+    name: "ssr5a".into(),
+    device_type: ssr5a::device_type(),
+    registry_names: BTreeMap::from([(ssr5a::REG_CHANNEL1, "zones.kitchen.valves.radiator".into())]),
+    ..Instance::default()
 }
 ```
 
@@ -482,26 +480,27 @@ times.
 
 | Field         | Type             | Description                                                       |
 |---------------|------------------|-------------------------------------------------------------------|
-| name          | string           | Device name, unique within the inventory; scopes default register names |
-| disabled      | bool             | `Disabled: true` excludes the device from the hub; defaults to `false` (enabled) |
-| address       | [4]byte          | Random, nonzero RF address; unique within the inventory (§3)      |
-| key           | [16]byte         | XTEA shared key (§5)                                              |
-| channel       | Channel          | RF channel (number + spread factor) the device uses (§2); declared once and shared across instances |
-| type          | DeviceType       | The device's register table (§11.2)                               |
-| registryNames | `RegistryNames`  | Optional register-tag → complete Registry-name replacements       |
-| config        | any              | Device-type-specific configuration baked into the firmware image  |
+| name           | `String`                | Device name, unique within the inventory; scopes default register names |
+| disabled       | `bool`                  | `disabled: true` excludes the device from the hub; defaults to `false` (enabled) |
+| address        | `[u8; 4]`               | Random, nonzero RF address; unique within the inventory (§3)      |
+| key            | `[u8; 16]`              | XTEA shared key (§5)                                              |
+| channel        | `Channel`               | RF channel (number + spread factor) the device uses (§2); declared once and shared across instances |
+| device_type    | `DeviceType`            | The device's register table (§11.2)                               |
+| online_timeout | `Duration`              | Optional node online timeout; zero selects the 10-second default (§12.2) |
+| registry_names | `BTreeMap<u16, String>` | Optional register-tag → complete Registry-name replacements       |
+| config         | `Config`                | Device-type-specific configuration baked into the firmware image  |
 
-A `Channel` bundles a required, unique `Name`, the raw RF `Number` (0..83), and
-the `SpreadFactor` every node on it uses. A dongle transmits one factor at a
+A `Channel` bundles a required, unique `name`, the raw RF `number` (0..83), and
+the `spread_factor` every node on it uses. A dongle transmits one factor at a
 time; inventory validation rejects nodes that assign different factors to the
-same channel. The zero `SpreadFactor` is the highest-range S8.
+same channel. The default `SpreadFactor` is the highest-range S8.
 
 The host validates the inventory at startup: tags are unique and non-zero within
 each device type, instance names and nonzero addresses are unique, each channel
 uses a single spreading factor, and every resolved Registry name is non-empty,
 unambiguous, and unique.
 
-`Disabled` is a host hub setting, not a firmware setting. Disabled entries are
+`disabled` is a host hub setting, not a firmware setting. Disabled entries are
 still validated and remain available to `node` commands, but the hub neither
 communicates with them over RF nor publishes their regular or diagnostic
 registers. A channel containing only disabled devices uses no radio. See the
@@ -512,31 +511,34 @@ registers. A channel containing only disabled devices uses no radio. See the
 `address` (§3) and `key` (§5) are **not** part of any device type. They are
 per-device and the key is secret, so they are **baked into the firmware image** for
 one specific device, together with the device's RF channel, spread factor and
-config. The host generates a small Go file that supplies these values to the
-firmware's `Run` entry point — `bleriot node build` writes it as part of
-building, and `bleriot node gen` emits the same source to stdout; there is no
+config. The host generates a small Rust `main.rs` that passes these values to
+the firmware crate's `run` function — `node build` writes it as part of
+building, and `node gen` emits the same source to stdout; there is no
 provisioning page in flash. `node new` generates the address and key locally
 without contacting a device; `node gen` looks the device up in the inventory
 (by name, or the sole instance) and bakes those stored values in alongside the
 channel and config.
 
-The identity and per-device online timeout travel as a `node.Provisioning` value
-(address, key, channel, spread factor, online timeout) alongside the device
-type's `Config`. The generated file is a trivial `main()` that calls the board
-module's `Run(prov, cfg)`; everything else is hand-written firmware.
+The identity and per-device online timeout travel as a
+`bleriot_node::Provisioning` value (address, key, channel, spread factor, online
+timeout) alongside the device type's config. The generated file is a trivial
+`main()` that calls the firmware crate's `run(provisioning, config)`; everything
+else is hand-written firmware. The config type renders itself as a Rust literal
+through the `RustLiteral` trait, usually derived with `rust_literal_struct!`.
 
 ### 11.6 Worked Example
 
-A `bob` device type, authored in Go (tags hand-assigned, permanent):
+A `bob` device type, authored in Rust (tags hand-assigned, permanent):
 
-```go
-inventory.DeviceType{
-    Name: "bob",
-    Chip: puya.PY32F030x8,
-    Registers: []inventory.Register{
-        {Tag: 1, Name: "led", Type: inventory.TypeInt},
-        {Tag: 3, Name: "gpio", Type: inventory.TypeInt, ReadOnly: true},
-    },
+```rust
+DeviceType {
+    name: "bob".into(),
+    chip: puya::PY32F030X8,
+    firmware: Some(FIRMWARE),
+    registers: vec![
+        Register { tag: 1, name: "led".into(), typ: RegType::Int, ..Register::default() },
+        Register { tag: 3, name: "gpio".into(), typ: RegType::Int, read_only: true, ..Register::default() },
+    ],
 }
 ```
 
@@ -545,17 +547,16 @@ not reused when a register is removed.
 
 A site inventory instantiates it per physical device:
 
-```go
-inventory.Inventory{
-    {
-        Name:    "bob",
-      Address: [4]byte{ /* random address generated by new */ },
-        Key:     [16]byte{ /* XTEA key */ },
-        Channel: inventory.Channel{Name: "far", Number: 37},
-        Type:    bob.Type(),
-        Config:  bob.Config{DefaultLedPeriod: 500},
-    },
-}
+```rust
+Inventory(vec![Instance {
+    name: "bob".into(),
+    address: [/* random address generated by `node new` */],
+    key: [/* XTEA key */],
+    channel: Channel::new("far", 37, SpreadFactor::S8),
+    device_type: bob_spec::device_type(),
+    config: bob_spec::Config { default_led_period: 500 }.into(),
+    ..Instance::default()
+}])
 ```
 
 The host uses `bob`'s stored address, maps each register's tag to its wire REG,
@@ -565,22 +566,23 @@ instance concept.
 
 ### 11.7 Onboarding and Build Workflow
 
-1. **Onboard.** Run `bleriot node new`: the host generates a random nonzero address and XTEA
-  key and prints a paste-ready `Instance{}` stub without contacting hardware.
-  Fill in the name, channel, type and config, and commit it to inventory.
-2. **Build + flash.** Run `bleriot node build --name <name> --flash`, or from a
-  Go site binary use `go run . node build --name <name> --flash` (omit `--name`
-  when the inventory has one node). The host generates a private Go entry point
-  that bakes the node identity and config into the image, then builds the board
-  runtime and flashes it over SWD. Add `--rtt` to attach after flashing and
+1. **Onboard.** Run `node new`: the host generates a random nonzero address and
+  XTEA key and prints a paste-ready `Instance { .. }` stub without contacting
+  hardware. Fill in the name, channel, type and config, and commit it to
+  inventory.
+2. **Build + flash.** From the site binary, run
+  `cargo run -p <site> -- node build --name <name> --flash` (omit `--name` when
+  the inventory has one node). The host generates a private entry-point crate
+  that bakes the node identity and config into the image, then builds the
+  firmware and flashes it over SWD. Add `--rtt` to attach after flashing and
   `--disassembly` to write a disassembly from the same build. (`node gen` emits
   the generated source to stdout for inspection.)
 3. **Run.** Run `hub`: the host builds register descriptors only for enabled
   inventory devices and bridges their registers to the Registry.
 
 Adding or updating a device is an edit to the inventory **source**, type-checked
-by the Go compiler — there are no JSON files to hand-edit and no descriptor pool
-to keep in sync.
+by the Rust compiler — there are no JSON files to hand-edit and no descriptor
+pool to keep in sync.
 
 ---
 
@@ -588,47 +590,51 @@ to keep in sync.
 
 ### 12.1 Radio
 
-Firmware uses a packet radio with these operations:
+Firmware uses a packet radio that implements `bleriot_node::Radio`:
 
-```text
-Send(dst [4]byte, payload []byte) error
-Receive(buf []byte) (n int, ok bool)
+```rust
+fn send(&mut self, dst: [u8; 4], packet: &[u8]) -> Result<(), Self::Error>;
+fn receive(&mut self, buf: &mut [u8]) -> Option<usize>;
+fn take_interrupted(&mut self) -> bool; // optional; reports a transport reset
 ```
 
-`Send` sets the destination sync word and transmits one complete packet.
-`Receive` is non-blocking and copies at most one available packet. The firmware
+`send` sets the destination sync word and transmits one complete packet.
+`receive` is non-blocking and copies at most one available packet. The firmware
 configures channel, spread factor, and its receive address before constructing
 the node runtime.
 
-The host engine uses `Send`, an asynchronous stream of complete received
-13-byte packets, and `ReplyGuard() time.Duration`. A host adapter may poll a
-physical dongle internally, but it presents complete packets to the engine. The
-protocol layer assumes no underlying host transport beyond this contract.
+The host engine (`engine::Radio`) uses `send`, an asynchronous stream of
+complete received 13-byte packets (`recv`), and `reply_guard()`. A host adapter
+may poll a physical dongle internally, but it presents complete packets to the
+engine. The protocol layer assumes no underlying host transport beyond this
+contract.
 
 ### 12.2 Polling and Connection Status
 
-Firmware constructs a `node.Node` and repeatedly calls either `Poll` or
-`PollWithStatus`. Both methods process at most one waiting packet per call.
-`PollWithStatus` calls `Poll` once and then returns:
+Firmware constructs a `bleriot_node::Node` and repeatedly awaits either `poll`
+or `poll_with_status`. Both methods process at most one waiting packet per
+call. The only wait inside a poll is the reply guard, through the `Clock`
+trait, so other tasks can run. `poll_with_status` calls `poll` once and then
+returns a `Status`:
 
-```go
-online, led, changed := n.PollWithStatus()
+```rust
+let Status { online, led, changed } = node.poll_with_status().await;
 ```
 
-`online` starts false. Every complete packet that `Poll` successfully decodes
+`online` starts false. Every complete packet that `poll` successfully decodes
 refreshes the per-device online deadline; malformed packets and unsupported
 packet versions do not. The timeout is provisioned on the device and defaults
 to 10 seconds. The value remains true before that deadline and becomes false
 exactly that long after the last successfully decoded packet.
 
 `led` is a hardware-neutral heartbeat output. Its one-second cycle starts with
-the first `PollWithStatus` call: true for 200 ms, then false for 800 ms. The
+the first `poll_with_status` call: true for 200 ms, then false for 800 ms. The
 heartbeat runs independently of `online`, allowing firmware to combine it with
 other LED policy. For example, the Bob firmware drives its red status LED with
 `!online && led`, producing a short pulse only while offline.
 
 `changed` is true on the first call so firmware can initialize its outputs. On
 later calls it is true only when the returned `online` or `led` value differs
-from the preceding `PollWithStatus` result. No callback, timer goroutine, or
-hardware pin is owned by the runtime; firmware must call `PollWithStatus`
+from the preceding `poll_with_status` result. No callback, timer task, or
+hardware pin is owned by the runtime; firmware must call `poll_with_status`
 frequently enough to observe the heartbeat edges it intends to display.

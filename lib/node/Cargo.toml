@@ -1,0 +1,26 @@
+[package]
+name = "bleriot-node"
+description = "BleRiot firmware runtime: GET/SET dispatch over a packet radio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Clock on the Embassy time driver.
+embassy = ["dep:embassy-time"]
+# PAN211x transport on PY32 GPIO pins. The firmware selects the py32-hal chip
+# and time-driver features.
+py32 = ["embassy", "dep:bb-spi", "dep:cortex-m", "dep:embedded-hal", "dep:py32-hal"]
+# Transport diagnostics over RTT (rtt-target).
+rtt = ["dep:rtt-target"]
+
+[dependencies]
+bb-spi = { workspace = true, optional = true }
+bleriot-shared.workspace = true
+cortex-m = { workspace = true, optional = true }
+embassy-time = { workspace = true, optional = true }
+embedded-hal = { workspace = true, optional = true }
+pan211x.workspace = true
+py32-hal = { workspace = true, optional = true }
+rtt-target = { workspace = true, optional = true }

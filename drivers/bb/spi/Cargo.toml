@@ -1,0 +1,10 @@
+[package]
+name = "bb-spi"
+description = "Bit-bang 3-wire SPI master with a bidirectional data pin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+embedded-hal.workspace = true

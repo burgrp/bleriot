@@ -60,10 +60,10 @@ Linux hub and PAN211x driver
        RF nodes
 ```
 
-The [Linux driver](../../lib/site/mcp2210) uses `/dev/hidraw*`.
-It needs neither cgo nor libusb.
-The [radio adapter](../../lib/site/radio/mcpdongle) implements the common
-`radio.Dongle` interface.
+The [Linux driver](../../lib/site/mcp2210) (`bleriot-mcp2210`) uses `/dev/hidraw*`.
+It does not need libusb.
+The [radio adapter](../../lib/site/src/radio/mcpdongle) implements the common
+`radio::Dongle` trait.
 
 The host configures GP0 as chip select and GP1/GP2 as LED outputs when it opens
 the radio adapter. The LEDs start low.
@@ -91,7 +91,7 @@ Both LEDs are active high and are controlled by host GPIO commands.
 
 | LED | MCP2210 pin | Behavior |
 |---|---|---|
-| Red | GP1 | Triggered by each Send call, including an unsuccessful send. |
+| Red | GP1 | Triggered by each send call, including an unsuccessful send. |
 | Green | GP2 | Triggered after a received packet without a transport error. |
 
 The target hold time is 100 ms.
@@ -153,7 +153,7 @@ It reports a busy bus, stalled transfer, timeout, or malformed response as an er
 For the PAN2110 register protocol, the first SPI byte is `register << 1` for reads
 or `(register << 1) | 1` for writes.
 Data bytes follow under the same chip-select assertion.
-The [register adapter](../../lib/site/radio/mcpdongle/registers.go) defines those transactions.
+The [register adapter](../../lib/site/src/radio/mcpdongle/registers.rs) defines those transactions.
 
 BleRiot RF packets remain 13 bytes.
 Channels are 0 through 83; S8 favors range and S2 reduces on-air time.
@@ -165,7 +165,7 @@ The PY32 dongle's framed USB protocol does not apply to the MCP2210.
 
 ## Host setup
 
-There is no TinyGo build, pyOCD pack, or application flash step for this variant.
+There is no firmware build, pyOCD pack, or application flash step for this variant.
 The host configures the bridge and radio when it opens the adapter.
 The shipped driver does not program the MCP2210's nonvolatile settings.
 
@@ -191,8 +191,7 @@ lsusb -d 04d8:00de -v
 Run the reference hub against an existing local Registry service:
 
 ```sh
-cd example/bob
-go run ./cmd/dev hub --registry http://localhost:8080
+cargo run -p bob-dev -- hub --registry http://localhost:8080
 ```
 
 This example uses the reference inventory.
@@ -202,11 +201,10 @@ supervised reconnection.
 
 ## Software tests
 
-From the library module, run:
+From the repository root, run:
 
 ```sh
-cd lib
-go test -race ./site/mcp2210 ./site/radio/mcpdongle ./site/radio ./site/engine ./site/cli
+cargo test -p bleriot-mcp2210 -p bleriot-site
 ```
 
 These tests cover HID command construction, SPI response handling, transfer
@@ -226,14 +224,18 @@ Repeat with the hub and node selectors exchanged.
 Use the [PY32 MCU-derived serial](../py32f403/README.md#usb-identifiers) when selecting that dongle.
 
 Both spreading factors run automatically.
-The hardware-test harness waits until the emulated node finishes Send before
-starting the next request.
+The hardware-test harness waits until the emulated node finishes its send
+before it starts the next request.
 A fast PY32 hub can receive a reply before an MCP2210 peer finishes returning to RX.
 Without that test-only wait, the next request can arrive too early.
 The production hub does not add this wait.
 Benchmarks report `ms/op`, `retries/op`, and `timeouts/op`.
 
 ## Hardware validation
+
+The results in this section were measured with the Go host implementation,
+before the port to Rust. The Rust host has not been validated on hardware yet;
+repeat the functional tests and benchmarks above to validate it.
 
 On 2026-12-01, a mixed MCP2210/PY32 pair passed GET, SET, unknown-register NULL,
 and clear-value tests for S8 and S2.

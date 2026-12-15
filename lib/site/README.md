@@ -1,7 +1,7 @@
 # site — BleRiot host library
 
-`lib/site` is the Linux host library for BleRiot.
-A site program supplies its inventory as Go values.
+`lib/site` (`bleriot-site`) is the Linux host library for BleRiot.
+A site program supplies its inventory as Rust values.
 The host owns node keys, register tables, retries, channel scheduling, and the
 Registry client.
 It supports [MCP2210](../../dongle/mcp2210) USB-to-SPI dongles and
@@ -11,60 +11,53 @@ For every BleRiot register the hub acts as a
 [Registry](https://github.com/burgrp/reg) provider: it publishes the register's
 value and turns consumer change requests into BleRiot `SET` operations.
 
-> Import path: `github.com/burgrp/bleriot/lib/site` (part of the single `lib`
-> module). See the [protocol spec](../README.md) for the wire format and
-> transaction semantics this implements.
+> Crate: `bleriot-site`, a member of the repository's Cargo workspace. See the
+> [protocol spec](../README.md) for the wire format and transaction semantics
+> this implements.
 
 There is **no JSON configuration or generated register descriptor**. A
-deployment is a Go program: it declares an
-[`inventory.Inventory`](../shared/inventory) and hands it to
-[`cli.Start`](cli), which builds the `bleriot` command tree (cobra) around it.
-Only the TinyGo firmware entry point is generated, to bake one instance's
-identity and config into its image.
+deployment is a Rust program: it declares an
+[`Inventory`](../shared/src/inventory.rs) and hands it to
+[`cli::start`](src/cli/mod.rs), which builds the command tree (clap) around it.
+Only the firmware entry point is generated, to bake one instance's identity and
+config into its image.
 
-```go
-package main
+```rust
+use bleriot_shared::config::SpreadFactor;
+use bleriot_shared::inventory::{Channel, Instance, Inventory};
 
-import (
-	"github.com/burgrp/bleriot/lib/site/cli"
-	"github.com/burgrp/bleriot/lib/shared/inventory"
-
-	bob "github.com/burgrp/bleriot/example/bob/spec"
-)
-
-func main() {
-    cli.Start(inventory.Inventory{
-        {
-            Name:    "bob",
-            Address: [4]byte{ /* random RF address */ },
-            Key:     [16]byte{ /* XTEA key */ },
-            Channel: inventory.Channel{Name: "far", Number: 37},
-            Type:    bob.Type(),
-            Config:  bob.Config{DefaultLedPeriod: 500},
-        },
-    })
+fn main() {
+    bleriot_site::cli::start(Inventory(vec![Instance {
+        name: "bob".into(),
+        address: [/* random RF address */],
+        key: [/* XTEA key */],
+        channel: Channel::new("far", 37, SpreadFactor::S8),
+        device_type: bob_spec::device_type(),
+        config: bob_spec::Config { default_led_period: 500 }.into(),
+        ..Instance::default()
+    }]));
 }
 ```
 
 A complete, runnable site binary lives in
-[`../../example/bob/cmd/dev`](../../example/bob/cmd/dev). The firmware itself is
-the importable `bob` package.
+[`../../example/bob/cmd/dev`](../../example/bob/cmd/dev) (package `bob-dev`).
+The firmware itself is the `bob` crate.
 
 ### Disabling a device in the hub
 
-Set the single property `Disabled: true` on `inventory.Instance`, alongside
-`Name`. Omitting it or setting it to `false` preserves existing behavior.
+Set the single property `disabled: true` on `Instance`, alongside
+`name`. Omitting it or setting it to `false` preserves existing behavior.
 The hub does not serve a disabled device: it issues no GET or SET for it,
 publishes none of its regular or diagnostic registers, and allocates no radio
 for a channel containing only disabled devices. Other devices sharing the
 channel remain active.
 
 The full inventory is still validated, including disabled entries.
-`Inventory.Enabled()` returns a new slice of enabled devices in their original
-order without modifying the inventory passed to other commands. Explicit
+`Inventory::enabled()` returns a new inventory of enabled devices in their
+original order without modifying the inventory passed to other commands. Explicit
 selection with `node build --name`, generation, builds, flashing, and debugging
 therefore remain available for disabled devices.
-`Disabled` is not baked into firmware and does not change the generated source.
+`disabled` is not baked into firmware and does not change the generated source.
 Changing it requires rebuilding and restarting the hub, not reflashing the node.
 It is neither a physical power-off command nor a safety interlock for device
 outputs.
@@ -73,8 +66,8 @@ outputs.
 
 ## Commands
 
-`cli.Start` provides two BleRiot deployment subcommands (alongside Cobra's
-built-in `help` and `completion` commands):
+`cli::start` provides two BleRiot deployment subcommands (alongside the
+built-in `help` command):
 
 ```
 hub   bridge the inventory's RF nodes to the Registry
@@ -82,12 +75,13 @@ node  build, debug, and provision inventory nodes
 ```
 
 ```sh
-cd ../../example/bob
-go run ./cmd/dev hub --registry http://localhost:8080
-go run ./cmd/dev --debug hub                    # enable debug-level application logs
-go run ./cmd/dev node gen --name bob            # inspect the generated firmware entry point
-go run ./cmd/dev node new                       # create a new inventory identity
+cargo run -p bob-dev -- hub --registry http://localhost:8080
+cargo run -p bob-dev -- --debug hub              # enable debug-level application logs
+cargo run -p bob-dev -- node gen --name bob      # inspect the generated firmware entry point
+cargo run -p bob-dev -- node new                 # create a new inventory identity
 ```
+
+`RUST_LOG` overrides the log filter, for example `RUST_LOG=bleriot_site=trace`.
 
 The hub discovers the connected USB radio dongles automatically and assigns them
 to the channels the inventory uses, so there is no dongle flag. It always starts,
@@ -118,25 +112,29 @@ Runtime/deploy settings are command-line flags, not inventory data:
 | `--diagnostics` | — (off) | Publish hub-synthesised diagnostic registers under this Registry namespace prefix (e.g. `diag`). Empty disables them. See [Diagnostics](#diagnostics). |
 | `--diag-interval` | `1s` | How often changed diagnostics are coalesced into one Registry batch. |
 
-A `Chip` bundles the MCU tool targets — `TinygoTarget` (tinygo
-`--target`), `PyocdTarget` (pyocd target name), and `CmsisPack` (pyocd CMSIS
-pack). The `puya` package
-provides built-in profiles for PY32F002A/B, every PY32F003 density, and every
-PY32F030 density; declare a `Chip{...}` on a device type to support other MCUs.
-The device type's `firmware.Manifest` supplies its runtime import path and
-board-owned TinyGo and pyOCD policy.
+A `Chip` bundles the MCU tool targets: `rust_target` (the Cargo `--target`
+triple), `pyocd_target` (the pyOCD target name), and `cmsis_pack` (the pyOCD
+CMSIS pack). The `puya` module provides built-in profiles for PY32F002A/B,
+every PY32F003 density, and every PY32F030 density; declare a `Chip { .. }` on
+a device type to support other MCUs. The device type's `firmware::Manifest`
+names its firmware crate (`package`) and supplies the board-owned Cargo
+(`features`, `opt_level`) and pyOCD policy.
 
 `node new` generates a random nonzero RF address and XTEA key and prints a paste-ready
-`inventory.Instance{}` stub. It is entirely offline and requires no device or
+`Instance { .. }` stub. It is entirely offline and requires no device or
 probe. `node gen` bakes an inventory instance's stored address, key, channel,
-spread factor, online timeout and `Config` into the generated firmware entry
+spread factor, online timeout and config into the generated firmware entry
 point. It touches no hardware and emits the file to stdout for inspection.
 
 `node build [--name NAME] [--disassembly] [--flash] [--rtt]` builds a node from
-the deployment inventory. It creates a private build module under
-`.bleriot/firmware/<instance>`, generates the entry point, and invokes the board
-runtime's `Run` function with the baked identity and config. Build stages always
-run once in the order build, disassembly, flash, then RTT.
+the deployment inventory. It creates a private Cargo package under
+`.bleriot/firmware/<instance>` in the workspace root. The package's generated
+`main.rs` calls the firmware crate's `run` function with the baked identity and
+config. `cargo metadata` locates the firmware crate, `bleriot-node`, and every
+crate that the config literal names; they must be workspace members or
+dependencies. The build runs `cargo build --release` for the chip's Rust target
+and writes `image.elf` next to the generated sources. Build stages always run
+once in the order build, disassembly, flash, then RTT.
 
 `node rtt`, `node gdb`, and `node install-pack` operate directly without a
 firmware build. Commands selecting an existing node accept `--name`; it may be
@@ -164,7 +162,7 @@ $USER` and re-login). The rule matches the MCP2210 by its USB ID `04d8:00de`.
 #### PY32F403
 
 The PY32 dongle uses `/dev/bus/usb` and the Linux USB device filesystem.
-It does not use hidraw, HID reports, cgo, or libusb.
+It does not use hidraw, HID reports, or libusb.
 Install its [udev rule](../../dongle/py32f403/99-bleriot-py32.rules):
 
 ```sh
@@ -182,36 +180,37 @@ See the [dongle guide](../../dongle/py32f403/README.md) for firmware and validat
 
 ## Inventory model
 
-The [`inventory`](../shared/inventory) package is the type-safe model of a
-deployment. It is part of [`lib/shared`](../shared) — shared with the firmware so
-both sides agree on register tags and the identity format — not host-only
-code.
+The [`inventory`](../shared/src/inventory.rs) module is the type-safe model of
+a deployment. It is part of [`lib/shared`](../shared) (`bleriot-shared` with its
+`std` feature), next to the `no_std` code that the firmware uses, so both sides
+agree on register tags and the identity format.
 
-- **`Register`** — one register of a device type. Its `Tag` (a `uint16`, like a
+- **`Register`** — one register of a device type. Its `tag` (a `u16`, like a
   protobuf field number) is its permanent wire identity: unique and non-zero
-  within the device type, never reused once retired. Slice order is irrelevant.
-  `Type` selects the default Registry value conversion; an optional
-  `Conversion` supplies fallible `Decode` and `Encode` functions. `ReadOnly`
-  registers may define `Decode` alone, and the bridge ignores all consumer
+  within the device type, never reused once retired. Vector order is irrelevant.
+  `typ` selects the default Registry value conversion; an optional
+  `conversion` supplies fallible `decode` and `encode` functions. `read_only`
+  registers may define `decode` alone, and the bridge ignores all consumer
   writes to them.
-- **`DeviceType`** — a shared, per-type register table (`Name` + `Registers`),
-  authored once in the device-type module and returned by its `Type()` function.
-- **`Instance`** — one physical device: its `Name`, random RF `Address`, XTEA
-  `Key`, RF `Channel`, and device `Type`, plus optional `OnlineTimeout`,
-  `RegistryNames`, and device-specific `Config`. `OnlineTimeout` controls how
+- **`DeviceType`** — a shared, per-type register table (`name` + `registers`),
+  authored once in the device-type crate, for example as its `device_type()`
+  function.
+- **`Instance`** — one physical device: its `name`, random RF `address`, XTEA
+  `key`, RF `channel`, and `device_type`, plus optional `online_timeout`,
+  `registry_names`, and device-specific `config`. `online_timeout` controls how
   long the firmware reports online after a valid packet; zero uses the
-  10-second default. `RegistryNames` is a partial map from permanent register
+  10-second default. `registry_names` is a partial map from permanent register
   tags to complete deployment-specific Registry names; omitted tags keep the
   default `<instance>.<register>` name.
-- **`Channel`** — a raw RF channel `Number` in 0..83 ($2400+N$ MHz), together
-  with the `SpreadFactor` every node on it uses. It is not a standard BLE logical
-  channel. Spreading factor is a property of the channel (a dongle transmits one
-  factor at a time), and `Validate` rejects inconsistent assignments. Declare
-  each channel once and share that value across instances; the zero
-  `SpreadFactor` is the highest-range S8.
-  Each channel also has a required, unique `Name` (e.g. `"far"`) that scopes its
+- **`Channel`** — a raw RF channel `number` in 0..83 ($2400+N$ MHz), together
+  with the `spread_factor` every node on it uses. It is not a standard BLE
+  logical channel. Spreading factor is a property of the channel (a dongle
+  transmits one factor at a time), and `validate` rejects inconsistent
+  assignments. Declare each channel once with `Channel::new` and share that
+  value across instances; the default `SpreadFactor` is the highest-range S8.
+  Each channel also has a required, unique `name` (e.g. `"far"`) that scopes its
   per-channel [diagnostic registers](#diagnostics).
-- **`Inventory`** — the full set of devices. `Validate()` enforces unique
+- **`Inventory`** — the full set of devices. `validate()` enforces unique
   non-zero tags per device type, unique instance names and nonzero addresses, one spreading factor per
   channel, a non-empty one-to-one mapping between channel numbers and names,
   valid Registry name mappings, and unique final Registry names.
@@ -220,13 +219,11 @@ Registry name remapping is deployment policy, so it belongs on an `Instance`
 rather than its reusable `DeviceType`. The mapping is keyed by stable wire tag
 and replaces the complete default name:
 
-```go
-RegistryNames: inventory.RegistryNames{
-    spec.RegChannel1: "zones.kitchen.valves.radiator",
-},
+```rust
+registry_names: BTreeMap::from([(spec::REG_CHANNEL1, "zones.kitchen.valves.radiator".into())]),
 ```
 
-The hub still addresses `spec.RegChannel1` on the wire and retains the driver's
+The hub still addresses `spec::REG_CHANNEL1` on the wire and retains the driver's
 original register name. Empty destinations, unknown tags (including registers
 disabled from that instance's type), and collisions with any mapped or default
 name in the inventory are rejected before the hub starts.
@@ -234,52 +231,59 @@ name in the inventory are rejected before the hub starts.
 The RF address and key are generated by `node new`, stored in inventory, and
 baked into firmware by `node build` ([protocol §11.5](../README.md#115-node-identity)).
 
-### Device-type modules
+### Device-type crates
 
-A device type is its own dual-target Go module:
+A device type is described by a small `no_std` spec crate that the host and the
+firmware share (for example [`bob-spec`](../../example/bob/spec)):
 
-- `Config` is shared by host and firmware.
-- `Type() inventory.DeviceType` describes the register table and carries its
-  `firmware.Manifest`. It is compiled into
-  both targets, but the firmware never calls it, so TinyGo's dead-code
-  elimination strips it (and the `inventory` package it references) from the
-  image. Register conversion functions therefore execute on the hub only, even
-  when they use floating-point sensor mathematics such as an NTC beta equation.
-- The firmware package exports `Run(node.Provisioning, Config)`. A site program
-  declares an inventory and hands it to [`lib/site/cli`](cli).
+- `Config`, the register tag constants, and the `firmware::Manifest` are
+  available on both targets.
+- A `host` feature adds `device_type()`, which returns the register table, and
+  the `RustLiteral` implementation of `Config` (`rust_literal_struct!`). Only
+  the site program enables the feature. The firmware never links the
+  `inventory` model, so register conversions run on the hub only, even when
+  they use floating-point sensor mathematics such as an NTC beta equation.
+- The firmware crate (for example [`bob`](../../example/bob)) exports `entry`
+  (the `cortex_m_rt::entry` attribute) and `run(Provisioning, Config) -> !`.
+  Put its hardware code under `#[cfg(target_os = "none")]` and its MCU
+  dependencies in a `[target.'cfg(target_os = "none")'.dependencies]` table, so
+  `cargo test --workspace` tests its device logic on the host.
+
+A site program declares an inventory and hands it to
+[`cli::start`](src/cli/mod.rs).
 
 ### Generated firmware entry point
 
-There is no provisioning page in flash. Instead, a small generated Go file
-(`//go:build tinygo`, gitignored) bakes one inventory instance's identity and
-config into the firmware image. `bleriot node build` writes it in the private
-build module, and `bleriot node gen` emits the same source to stdout:
+There is no provisioning page in flash. Instead, a small generated `main.rs`
+(in the gitignored `.bleriot/` directory) bakes one inventory instance's
+identity and config into the firmware image. `node build` writes it in the
+private build package, and `node gen` emits the same source to stdout:
 
-```go
-//go:build tinygo
-
+```rust
 // Code generated by "bleriot node gen"; DO NOT EDIT.
-package main
+#![no_std]
+#![no_main]
 
-import "time"
-
-func main() {
-  devicefw.Run(node.Provisioning{
-    Address:      [4]byte{ /* random RF address */ },
-    Key:          [16]byte{ /* XTEA key */ },
-    Channel:      37,
-    SpreadFactor: 0,
-    OnlineTimeout: 30 * time.Second, // optional; zero uses the 10-second default
-  }, spec.Config{ /* device config */ })
+#[bob::entry]
+fn main() -> ! {
+    bob::run(
+        bleriot_node::Provisioning {
+            address: [/* random RF address */],
+            key: [/* XTEA key */],
+            channel: 37,
+            spread_factor: bleriot_node::SpreadFactor::S8,
+            online_timeout: ::core::time::Duration::new(30, 0),
+        },
+        bob_spec::Config { default_led_period: 500, },
+    )
 }
 ```
 
-`inventory.Instance.OnlineTimeout` is optional and is baked into
-`node.Provisioning.OnlineTimeout`; zero uses the firmware runtime's 10-second
-default. The other provisioning fields (address, key, channel, spread factor)
-live in the shared [`lib/node`](../node) package. The `Config` literal is
-rendered from the inventory value with `%#v`. The generated package imports the
-board runtime and passes both values to `Run`.
+`Instance::online_timeout` is optional and is baked into
+`Provisioning::online_timeout`; zero uses the firmware runtime's 10-second
+default. The config literal is rendered from the inventory value through the
+`RustLiteral` trait. The build adds every crate that the literal names (here
+`bob_spec`) as a dependency of the generated package.
 
 ---
 
@@ -287,20 +291,24 @@ board runtime and passes both values to `Run`.
 
 | Path | Responsibility |
 |------|----------------|
-| [`cli`](cli) | The `bleriot` command tree: `cli.Start(Inventory)` plus the `hub` and `node` subcommands. |
-| [`fwbuild`](fwbuild) | Private firmware module generation and structured TinyGo/pyOCD/objdump execution. |
-| [`../shared/inventory`](../shared/inventory) | The inventory-as-code model: `Register`/`DeviceType`/`Instance`/`Inventory` and `Validate`. Shared with the firmware. |
-| [`../shared/firmware`](../shared/firmware) | Typed firmware build and flash profiles owned by board modules. |
-| [`../shared/conversion`](../shared/conversion) | Hub-side `Scale` and `Linear` factories for writable register conversions. The code is referenced by shared device specs but stripped from firmware as unreachable. |
-| [`../shared/conversion/ntc`](../shared/conversion/ntc) | Read-only raw-ADC to Celsius conversion using an NTC thermistor's beta model. |
-| [`../shared/puya`](../shared/puya) | Puya PY32 chip profiles and per-family memory-map constants. Shared with the firmware. |
-| [`../shared/config`](../shared/config) | Identity primitives and constants (address/key lengths, spread factor), shared verbatim with the firmware. |
-| [`engine`](engine) | Core protocol logic: XTEA codec per node, serialized `GET`/`VALUE` and `SET`/`ACK` transactions per channel, and per-attempt timeout + retransmit. |
-| [`radio`](radio) | Transport-agnostic radio adapter: the `Dongle` interface (a single-channel RF endpoint that can `Send`/`Receive`), plus the hub-side `Radio` (receive loop) and node-side `NodeRadio`. The MCP2210 dongle is one `Dongle`; a future smart dongle would be another. |
-| [`radio/mcpdongle`](radio/mcpdongle) | The `Dongle` implementation over an MCP2210 + PAN211x: brings up the radio, runs the per-packet PAN211x register sequence over USB-HID, and drives the status LEDs. |
-| [`mcp2210`](mcp2210) | Low-level MCP2210 USB-HID-to-SPI driver (open by `/dev/hidraw*` path or USB serial, chip/GPIO/SPI config, SPI transfers), self-healing against stale/desynced HID responses. |
-| [`node`](node) | Host-side node model: a register descriptor (wire ID → name/type/access/conversion) built from a device type, plus the provisioned identity (address + key). |
-| [`bridge`](bridge) | Connects the engine to the Registry, interleaves ready nodes one GET at a time, and converts change requests into SETs. Full sweeps remain separate for each node. Decode errors publish `nil`; writes to read-only registers are ignored. |
+| [`src/cli`](src/cli) | The command tree: `cli::start(Inventory)` plus the `hub` and `node` subcommands. |
+| [`src/fwbuild.rs`](src/fwbuild.rs) | Private firmware package generation and structured Cargo/pyOCD/objdump execution. |
+| [`../shared/src/inventory.rs`](../shared/src/inventory.rs) | The inventory-as-code model: `Register`/`DeviceType`/`Instance`/`Inventory` and `validate`. |
+| [`../shared/src/firmware.rs`](../shared/src/firmware.rs) | Typed firmware build and flash profiles owned by device-type crates. Shared with the firmware. |
+| [`../shared/src/conversion.rs`](../shared/src/conversion.rs) | Hub-side `scale` and `linear` factories for writable register conversions. |
+| [`../shared/src/conversion/ntc.rs`](../shared/src/conversion/ntc.rs) | Read-only raw-ADC to Celsius conversion using an NTC thermistor's beta model. |
+| [`../shared/src/literal.rs`](../shared/src/literal.rs) | `RustLiteral`, which renders config values into the generated entry point. |
+| [`../shared/src/puya.rs`](../shared/src/puya.rs) | Puya PY32 chip profiles and per-family memory-map constants. Shared with the firmware. |
+| [`../shared/src/config.rs`](../shared/src/config.rs) | Identity primitives and constants (address/key lengths, spread factor), shared verbatim with the firmware. |
+| [`src/engine`](src/engine) | Core protocol logic: XTEA codec per node, serialized `GET`/`VALUE` and `SET`/`ACK` transactions per channel, and per-attempt timeout + retransmit. |
+| [`src/radio`](src/radio) | Transport-agnostic radio adapter: the `Dongle` trait (a single-channel RF endpoint that can `send`/`receive`), plus the hub-side `Radio` (receive loop), the node-side `NodeRadio`, and the reconnecting supervisor. |
+| [`src/radio/mcpdongle`](src/radio/mcpdongle) | The `Dongle` implementation over an MCP2210 + PAN211x: brings up the radio, runs the per-packet PAN211x register sequence over USB-HID, and drives the status LEDs. |
+| [`mcp2210`](mcp2210) | `bleriot-mcp2210`: the low-level MCP2210 USB-HID-to-SPI driver (open by `/dev/hidraw*` path or USB serial, chip/GPIO/SPI config, SPI transfers), self-healing against stale/desynced HID responses. |
+| [`py32dongle`](py32dongle) | `bleriot-py32dongle`: the PY32F403 dongle driver over the Linux USB device filesystem. |
+| [`registry`](registry) | `bleriot-registry`: the Registry provider client (per-register providers and batch publication). |
+| [`src/node.rs`](src/node.rs) | Host-side node model: a register descriptor (wire ID → name/type/access/conversion) built from a device type, plus the provisioned identity (address + key). |
+| [`src/bridge`](src/bridge) | Connects the engine to the Registry, interleaves ready nodes one GET at a time, and converts change requests into SETs. Full sweeps remain separate for each node. Decode errors publish `null`; writes to read-only registers are ignored. |
+| [`tests`](tests), [`benches`](benches) | The in-memory loopback test of the engine and the node runtime, and the two-dongle functional tests and benchmarks. |
 
 ---
 
@@ -348,9 +356,9 @@ separately from transaction success rates.
 
 ### Registry publication and liveness
 
-Every provider starts at `nil`. A successful `GET` publishes the converted
-value; protocol `NULL` publishes `nil` without conversion. Conversion failure
-logs the raw value and also publishes `nil`, but still counts as successful
+Every provider starts at `null`. A successful `GET` publishes the converted
+value; protocol `NULL` publishes `null` without conversion. Conversion failure
+logs the raw value and also publishes `null`, but still counts as successful
 node contact. An isolated failed GET leaves that register's last publication
 unchanged.
 
@@ -359,13 +367,13 @@ the driver's original `register` name and numeric `tag`. The latter two preserve
 hardware provenance when the published Registry name is remapped.
 
 Liveness is per node. Three consecutive sweeps with no successful transaction
-mark the node offline and publish all of its registers as `nil` once. Any
+mark the node offline and publish all of its registers as `null` once. Any
 successful GET or received SET acknowledgment resets the failure count and clears
 the offline state; current values return through successful GETs.
 
 Writable Registry requests are converted and sent as absolute `SET`
-assignments. A Registry `nil` request becomes a `NULL` assignment. Requests for
-read-only registers, including `nil`, are ignored. An `ACK` never updates the
+assignments. A Registry `null` request becomes a `NULL` assignment. Requests for
+read-only registers, including `null`, are ignored. An `ACK` never updates the
 provider optimistically: it confirms only that the node received the request.
 Normal polling rounds observe and publish the current value, which may remain
 old or intermediate while an asynchronous action settles. Provider TTL defaults
@@ -392,7 +400,7 @@ receives the latest value.
 
 With `--diagnostics <prefix>` the hub publishes a set of synthetic, **read-only**
 Registry registers describing its own RF health, in addition to the device
-registers. They are off by default. Schema 9 publishes process-lifetime hub,
+registers. They are off by default. Schema 10 publishes process-lifetime hub,
 per-node `transaction.get.*`/`transaction.set.*`, packet, and per-channel
 connection metrics. Rates and windowed increases are derived by consumers.
 
@@ -404,3 +412,26 @@ is retried on the next interval.
 See [BleRiot Diagnostic Metrics](DIAGNOSTICS.md) for the complete schema 10 path
 catalog, accounting identities and examples, latency formulas, escaping,
 cardinality, Prometheus queries, and restart semantics.
+
+---
+
+## Testing
+
+`cargo test --workspace` runs the host tests of every crate. It includes an
+in-memory loopback test (`tests/loopback.rs`), in which the real engine and the
+real `bleriot-node` runtime exchange packets through simulated dongles.
+
+The functional tests and benchmarks need two USB radio dongles and the
+`dongles` feature. Two variables select the dongles as `mcp2210:` or `py32:`
+followed by a USB serial or a device path. Without the variables, the tests
+are skipped.
+
+```sh
+BLERIOT_DONGLE_HUB=mcp2210:0001746423 BLERIOT_DONGLE_NODE=mcp2210:0001744916 \
+    cargo test -p bleriot-site --features dongles --test dongles
+BLERIOT_DONGLE_HUB=... BLERIOT_DONGLE_NODE=... \
+    cargo bench -p bleriot-site --features dongles --bench dongles
+```
+
+The repository [Makefile](../../Makefile) has `functest` and `bench` targets
+with default selectors.

@@ -8,7 +8,7 @@ The host sends and receives complete BleRiot packets.
 The [MCP2210 variant](../mcp2210/README.md) instead runs radio operations on the host through USB HID.
 
 The dongle does not store node keys or interpret encrypted register operations.
-The Go host retains inventory, encryption, transaction ownership, retries, and
+The host retains inventory, encryption, transaction ownership, retries, and
 Registry integration.
 
 ## Hardware
@@ -178,9 +178,17 @@ CONFIGURE clears queued receive events and runs radio initialization.
 USB reset or reconfiguration invalidates queued work through a generation counter.
 A reset during radio calibration cannot send a completion into the next session.
 
-The shared [codec](../../lib/shared/dongle/protocol.go) defines the wire format.
+The host [codec](../../lib/shared/src/dongle.rs) defines the wire format.
+The firmware uses the Go version of the same codec.
 
 ## Build and flash
+
+The firmware is not ported to Rust yet, because the Rust HAL does not support
+the PY32F403. It still imports the Go packages `shared/config`, `shared/dongle`,
+and `shared/protocol` of the `lib` module. The Rust port removed that Go code
+from this repository, and [fw/go.mod](fw/go.mod) still replaces the module with
+`../../../lib`. To build the firmware, use commit `ed680db791cd` or earlier, or remove
+the `replace` directive to use a published `lib` module version.
 
 The board definition is [fw/target.json](fw/target.json) in this
 repository. Firmware defines its pins and USB identity.
@@ -241,11 +249,10 @@ Serial tests also reject all-zero and erased identifiers.
 The build checks the board target and TinyGo-only USB code.
 It does not execute the firmware on hardware.
 
-Run the host transport tests separately:
+Run the host transport tests separately from the repository root:
 
 ```sh
-cd lib
-go test -race ./shared/dongle ./site/py32dongle ./site/radio ./site/engine ./site/cli
+cargo test -p bleriot-shared -p bleriot-py32dongle -p bleriot-site
 ```
 
 These tests cover frame validation, USB descriptors, command completion, receive
@@ -275,7 +282,7 @@ make bench DONGLE_HUB=py32:SERIAL_1 DONGLE_NODE=py32:SERIAL_2
 ```
 
 The tests cover S8 and S2. Mixed PY32/MCP2210 pairs are also supported.
-The test harness waits until the emulated node finishes its Send call before
+The test harness waits until the emulated node finishes its send call before
 starting the next request.
 An MCP2210 peer can remain busy with USB transfers after its RF reply arrives.
 Without that test-only pacing, a fast hub can send the next request before the
@@ -284,6 +291,10 @@ The production hub does not add this wait.
 Benchmarks report `retries/op` and `timeouts/op` alongside transaction latency.
 
 ## Hardware validation
+
+The results in this section were measured with the Go host implementation,
+before the port to Rust. The Rust host has not been validated on hardware yet;
+repeat the functional tests and benchmarks to validate it.
 
 Use the [same-type measurements](#same-type-measurements-2026-12-02) to compare dongle performance.
 
@@ -359,12 +370,12 @@ The test-peer pacing remains included for both pairs.
 Antenna spacing, orientation, and RF noise were not measured.
 This short comparison does not establish sustained reliability or maximum throughput.
 
-To repeat the same sample count, set the two selectors and run from `lib/site`:
+To repeat the same sample count, set the two selectors and run this command
+three times from the repository root:
 
 ```sh
 BLERIOT_DONGLE_HUB=mcp2210:SERIAL_1 BLERIOT_DONGLE_NODE=mcp2210:SERIAL_2 \
-  go test -tags dongles -run '^$' -bench '^Benchmark(Get|Set)$' \
-  -benchmem -benchtime=50x -count=3 -timeout=180s ./functest
+  BLERIOT_BENCH_ITERATIONS=50 cargo bench -p bleriot-site --features dongles --bench dongles
 ```
 
 For the second pair, replace both `mcp2210:` selectors with `py32:` selectors.

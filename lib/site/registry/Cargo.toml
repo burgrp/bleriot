@@ -1,0 +1,24 @@
+[package]
+name = "bleriot-registry"
+description = "Registry (github.com/burgrp/reg) REST provider client used by the BleRiot hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# https:// Registry URLs through rustls. Off by default: it builds aws-lc-sys
+# (C toolchain, ~20 extra crates); plain http needs no TLS stack.
+rustls = ["reqwest/rustls"]
+
+[dependencies]
+reqwest = { version = "0.13", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

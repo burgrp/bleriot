@@ -1,0 +1,15 @@
+[package]
+name = "bob-spec"
+description = "BOB device type: firmware config and permanent register tags"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# Hub-side register table (pulls in the std inventory model).
+host = ["bleriot-shared/std"]
+
+[dependencies]
+bleriot-shared.workspace = true

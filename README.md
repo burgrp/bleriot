@@ -40,8 +40,10 @@ The [MCP2210 dongle](dongle/mcp2210) is a passive USB-to-SPI bridge driving a
 PAN211x. The bridge runs factory firmware, not a user-built radio application.
 The Linux host owns keys, RF register operations, and protocol scheduling.
 
-The [PY32F403 dongle](dongle/py32f403) runs radio operations in TinyGo firmware.
+The [PY32F403 dongle](dongle/py32f403) runs radio operations in its own firmware.
 It exchanges complete RF packets through native USB bulk endpoints.
+Its firmware is still written in TinyGo: the Rust HAL does not support the
+PY32F403 yet.
 The host retains protocol state and keys.
 Its initial reply guard is 1 ms instead of the MCP2210's 20 ms.
 USB enumeration and RF functional tests passed with both dongle types.
@@ -71,28 +73,37 @@ for packet fields, pacing, retry, and register semantics.
 
 | Path | Responsibility |
 |---|---|
-| [lib](lib) | The Go library module and authoritative protocol specification. |
-| [lib/shared](lib/shared) | Build-tag-free packages shared by host and TinyGo: packet codec, configuration, inventory, conversions, and chip profiles. |
-| [lib/node](lib/node) | Allocation-free firmware runtime for `GET` and `SET`. |
-| [lib/site](lib/site) | Linux host engine, polling bridge, diagnostics, CLI, and radio drivers. |
-| [example/bob](example/bob) | Reference device type, TinyGo firmware, and inventory-driven host executable. |
-| [dongle/mcp2210](dongle/mcp2210) | MCP2210 hardware, host HID transport, and setup. |
+| [lib](lib) | The library crates and the authoritative protocol specification. |
+| [lib/shared](lib/shared) | `bleriot-shared`: a `no_std` crate for host and firmware with the packet codec, configuration, firmware manifests, and chip profiles. Its `std` feature adds the inventory model, conversions, and Rust literals. |
+| [lib/node](lib/node) | `bleriot-node`: the `no_std`, allocation-free firmware runtime for `GET` and `SET`, the PAN211x transport, and optional PY32 and Embassy glue. |
+| [lib/site](lib/site) | `bleriot-site`: the Linux host engine, polling bridge, diagnostics, CLI, and dongle adapters. |
+| [lib/site/registry](lib/site/registry) | `bleriot-registry`: the Registry provider client. |
+| [lib/site/mcp2210](lib/site/mcp2210) | `bleriot-mcp2210`: the MCP2210 USB-HID driver. |
+| [lib/site/py32dongle](lib/site/py32dongle) | `bleriot-py32dongle`: the host driver of the PY32F403 dongle. |
+| [drivers/pan211x](drivers/pan211x) | `pan211x`: the `no_std` PAN211x driver for BLE long-range mode. |
+| [drivers/bb/spi](drivers/bb/spi) | `bb-spi`: the `no_std` bit-banged 3-wire SPI master. |
+| [example/bob](example/bob) | Reference device type (`bob-spec`), Embassy firmware (`bob`), and inventory-driven host executable (`bob-dev`). |
+| [dongle/mcp2210](dongle/mcp2210) | MCP2210 hardware and setup. |
 | [dongle/py32f403](dongle/py32f403) | PY32F403 hardware, TinyGo firmware, USB protocol, and setup. |
 | [bob](bob) | Reference node PCB. |
 | [sub/hw-kicad](sub/hw-kicad) | Shared KiCad symbols and footprints. |
 
-Register identity is a permanent, nonzero per-device-type `uint16` tag.
-Deployments are ordinary Go `inventory.Inventory` values; there is no JSON
-descriptor. `bleriot node build` generates the TinyGo entry point that bakes one
-instance's address, key, channel, spread factor, and config into its firmware.
+Register identity is a permanent, nonzero per-device-type `u16` tag.
+Deployments are ordinary Rust `Inventory` values; there is no JSON descriptor.
+`node build` generates the firmware entry point that bakes the address, key,
+channel, spreading factor, and config of one instance into its firmware.
+
+All crates are in one Cargo workspace. The host tests run with
+`cargo test --workspace`. The firmware builds need the
+`thumbv6m-none-eabi` Rust target; flashing and RTT need
+[pyOCD](https://pyocd.io/).
 
 ## Quick Start
 
 Run the reference hub against a Registry service:
 
 ```sh
-cd example/bob
-go run ./cmd/dev hub --registry http://localhost:8080 --sweep-interval 1s
+cargo run -p bob-dev -- hub --registry http://localhost:8080 --sweep-interval 1s
 ```
 
 The hub discovers PY32 and MCP2210 dongles and assigns them to inventory channels. It
@@ -105,26 +116,26 @@ Useful optional flags include `--timeout 50ms`, `--retries 3`,
 may appear before or after the subcommand:
 
 ```sh
-go run ./cmd/dev --debug hub --registry http://localhost:8080 --diagnostics bleriot
+cargo run -p bob-dev -- --debug hub --registry http://localhost:8080 --diagnostics bleriot
 ```
 
-Create and flash an inventory identity from the reference module:
+Create an inventory identity, then build and flash the reference firmware:
 
 ```sh
-cd example/bob
-go run ./cmd/dev node new
-go run ./cmd/dev node build --name bob --flash --rtt
+rustup target add thumbv6m-none-eabi
+cargo run -p bob-dev -- node new
+cargo run -p bob-dev -- node build --name bob --flash --rtt
 ```
 
-`node new` works offline and prints an `inventory.Instance` stub with a random
-nonzero address and XTEA key. `node build` selects the inventory instance,
+`node new` works offline and prints an `Instance` stub with a random nonzero
+address and XTEA key. `node build` selects the inventory instance,
 generates its baked firmware entry point, and follows the build and pyOCD policy
 declared by the device type's firmware manifest.
 
 The reference firmware exposes `bob.led` as the single writable LED register;
 it controls the green LED. The red LED is reserved for connection status: off
-while hub packets are arriving, and a 200 ms pulse once per second after five
-seconds without a packet.
+while hub packets are arriving, and a 200 ms pulse once per second after
+10 seconds without a packet.
 
 ## Documentation
 

@@ -1,0 +1,2017 @@
+# Golden register traffic of the Go PAN211x driver: github.com/burgrp/tinygo-drivers
+# pan211x v1.0.2 (commit ab7f29e) on host Go with a recording fake Registers. The
+# only source change replaced runtime.nanotime, time.Sleep, and runtime.Gosched
+# with hooks on a deterministic fake clock. The unmodified driver produced the
+# same traffic for every scenario that does not depend on the clock.
+#
+# Model: each register access advances the clock by <access> us. "S <us>" is a
+# sleep, which advances the clock; "Y" is a yield between status polls. Reads
+# pop the per-register script (the last value repeats, an unscripted register
+# reads 00, "!" fails). <fail> lists 1-based access numbers, counted from the
+# last "@", that fail with error "bus". A buffer read returns a0 a1 a2 ...
+# Traffic: "W reg val", "R reg val", "WB reg [hex]", "RB reg [hex]"; a
+# trailing "!" marks a failed access. "#" lines inside a section are setup
+# steps, "> " lines are calls, "= " lines are results.
+
+== init_s8_spi3w
+@ access=100 fail=- script=04:51,9a 6d:7f,80 70:00,40 7f:00,80,00,00,80
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 51
+W 04 08
+R 04 9a
+W 05 01
+W 47 a3
+W 43 10
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c9
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 0d
+W 0a 0d
+W 0b 7f
+W 19 5c
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 00
+Y
+R 70 40
+W 1b 10
+S 55000
+W 02 76
+S 200
+W 1b 20
+R 7f 00
+Y
+R 7f 80
+W 1b 40
+R 6d 7f
+Y
+R 6d 80
+W 1b 80
+R 7f 00
+Y
+R 7f 00
+Y
+R 7f 80
+W 1b 00
+W 00 00
+W 02 74
+W 73 ff
+W 02 76
+= ok
+
+== init_s2_spi3w
+@ access=100 fail=- script=04:01,40 6d:80 70:40 7f:80
+> init sf=1 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 0d
+W 0a 0d
+W 0b 7f
+W 19 5d
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 40
+W 1b 10
+S 55000
+W 02 76
+S 200
+W 1b 20
+R 7f 80
+W 1b 40
+R 6d 80
+W 1b 80
+R 7f 80
+W 1b 00
+W 00 00
+W 02 74
+W 73 ff
+W 02 76
+= ok
+
+== init_s8_spi4w
+@ access=100 fail=- script=04:01,40 6d:80 70:40 7f:80
+> init sf=0 len=32 si=1
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 20
+W 0a 20
+W 0b 7f
+W 19 5c
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 40
+W 1b 10
+S 55000
+W 02 76
+S 200
+W 1b 20
+R 7f 80
+W 1b 40
+R 6d 80
+W 1b 80
+R 7f 80
+W 1b 00
+W 00 00
+W 02 74
+W 73 ff
+W 02 76
+= ok
+
+== init_s2_i2c
+@ access=100 fail=- script=04:01,40 6d:80 70:40 7f:80
+> init sf=1 len=0 si=2
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 00
+W 0a 00
+W 0b 7f
+W 19 5d
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 40
+W 1b 10
+S 55000
+W 02 76
+S 200
+W 1b 20
+R 7f 80
+W 1b 40
+R 6d 80
+W 1b 80
+R 7f 80
+W 1b 00
+W 00 00
+W 02 74
+W 73 ff
+W 02 76
+= ok
+
+== init_no_device_ff
+@ access=100 fail=- script=04:ff
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 ff
+W 04 08
+R 04 ff
+W 05 01
+= err no device
+
+== init_no_device_00
+@ access=100 fail=- script=04:00,9a
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 00
+W 04 08
+R 04 9a
+W 05 01
+= err no device
+
+== init_otp_read_error
+@ access=100 fail=- script=04:01,!
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 !
+= err bus
+
+== init_first_write_error
+@ access=100 fail=1 script=04:01,40 6d:80 70:40 7f:80
+> init sf=0 len=13 si=0
+W 00 00 !
+= err bus
+
+== init_pkt_ext_write_error
+@ access=100 fail=36 script=04:01,40 6d:80 70:40 7f:80
+> init sf=1 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 0d
+W 0a 0d
+W 0b 7f
+W 19 5d !
+= err bus
+
+== init_cal_vco_timeout
+@ access=1000 fail=- script=04:01,40 70:00
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 0d
+W 0a 0d
+W 0b 7f
+W 19 5c
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 00
+Y
+R 70 00
+Y
+R 70 00
+Y
+R 70 00
+Y
+R 70 00
+= err calibration failed
+
+== init_cal_vco_done_at_deadline
+@ access=1000 fail=- script=04:01,40 6d:80 70:00,00,00,00,40 7f:80
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 0d
+W 0a 0d
+W 0b 7f
+W 19 5c
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 00
+Y
+R 70 00
+Y
+R 70 00
+Y
+R 70 00
+Y
+R 70 40
+W 1b 10
+S 55000
+W 02 76
+S 200
+W 1b 20
+R 7f 80
+W 1b 40
+R 6d 80
+W 1b 80
+R 7f 80
+W 1b 00
+W 00 00
+W 02 74
+W 73 ff
+W 02 76
+= ok
+
+== init_cal_freq_timeout
+@ access=1000 fail=- script=04:01,40 70:40 7f:00
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 0d
+W 0a 0d
+W 0b 7f
+W 19 5c
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 40
+W 1b 10
+S 55000
+W 02 76
+S 200
+W 1b 20
+R 7f 00
+Y
+R 7f 00
+Y
+R 7f 00
+Y
+R 7f 00
+Y
+R 7f 00
+= err calibration failed
+
+== init_cal_phase1_read_error
+@ access=100 fail=- script=04:01,40 6d:! 70:40 7f:80
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 0d
+W 0a 0d
+W 0b 7f
+W 19 5c
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 40
+W 1b 10
+S 55000
+W 02 76
+S 200
+W 1b 20
+R 7f 80
+W 1b 40
+R 6d !
+= err calibration failed
+
+== init_cal_phase2_timeout
+@ access=1000 fail=- script=04:01,40 6d:80 70:40 7f:80,00
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 0d
+W 0a 0d
+W 0b 7f
+W 19 5c
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 40
+W 1b 10
+S 55000
+W 02 76
+S 200
+W 1b 20
+R 7f 80
+W 1b 40
+R 6d 80
+W 1b 80
+R 7f 00
+Y
+R 7f 00
+Y
+R 7f 00
+Y
+R 7f 00
+Y
+R 7f 00
+= err calibration failed
+
+== init_final_rx_write_error
+@ access=100 fail=74 script=04:01,40 6d:80 70:40 7f:80
+> init sf=0 len=13 si=0
+W 00 00
+W 02 04
+S 1000
+W 02 74
+S 1000
+W 03 00
+S 1000
+W 03 02
+W 04 83
+W 37 e0
+W 00 01
+W 05 00
+W 04 04
+R 04 01
+W 04 08
+R 04 40
+W 05 01
+W 47 83
+W 43 11
+W 0b 30
+W 27 aa
+W 37 15
+W 3a 14
+W 3e f1
+W 3f d2
+W 40 20
+W 41 a6
+W 46 b0
+W 4c 48
+W 00 00
+W 05 c4
+W 06 0d
+W 07 fc
+W 08 b2
+W 0c 00
+W 09 0d
+W 0a 0d
+W 0b 7f
+W 19 5c
+W 1a d3
+W 29 00
+W 2a 40
+W 2d 04
+W 30 cc
+W 31 cc
+W 32 cc
+W 33 cc
+W 34 cc
+W 35 00
+W 39 55
+W 43 32
+W 44 8c
+W 55 dd
+W 56 c9
+W 57 b7
+W 66 64
+W 68 19
+W 6e 40
+W 6f 10
+W 00 01
+W 1b 08
+R 70 40
+W 1b 10
+S 55000
+W 02 76
+S 200
+W 1b 20
+R 7f 80
+W 1b 40
+R 6d 80
+W 1b 80
+R 7f 80
+W 1b 00
+W 00 00
+W 02 74
+W 73 ff
+W 02 76
+= ok
+
+== set_channel_rf
+@ access=100 fail=- script=-
+> set_channel_rf 49 49
+W 02 74
+W 39 31
+W 1a b1
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_rf 0 0
+W 02 74
+W 39 00
+W 1a 80
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_rf 83 255
+W 02 74
+W 39 53
+W 1a ff
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_rf 84 0
+= err invalid channel
+> set_channel_rf 255 1
+= err invalid channel
+
+== set_channel_rf_write_error
+@ access=100 fail=2 script=-
+> set_channel_rf 49 49
+W 02 74
+W 39 31 !
+= err bus
+@ access=100 fail=6 script=-
+> set_channel_rf 49 49
+W 02 74
+W 39 31
+W 1a b1
+W 02 74
+W 73 ff
+W 02 76 !
+= err bus
+
+== set_channel_ble
+@ access=100 fail=- script=-
+> set_channel_ble 0
+W 02 74
+W 39 04
+W 1a 81
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 1
+W 02 74
+W 39 06
+W 1a c1
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 2
+W 02 74
+W 39 08
+W 1a a1
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 3
+W 02 74
+W 39 0a
+W 1a e1
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 4
+W 02 74
+W 39 0c
+W 1a 91
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 5
+W 02 74
+W 39 0e
+W 1a d1
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 6
+W 02 74
+W 39 10
+W 1a b1
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 7
+W 02 74
+W 39 12
+W 1a f1
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 8
+W 02 74
+W 39 14
+W 1a 89
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 9
+W 02 74
+W 39 16
+W 1a c9
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 10
+W 02 74
+W 39 18
+W 1a a9
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 11
+W 02 74
+W 39 1c
+W 1a e9
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 12
+W 02 74
+W 39 1e
+W 1a 99
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 13
+W 02 74
+W 39 20
+W 1a d9
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 14
+W 02 74
+W 39 22
+W 1a b9
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 15
+W 02 74
+W 39 24
+W 1a f9
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 16
+W 02 74
+W 39 26
+W 1a 85
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 17
+W 02 74
+W 39 28
+W 1a c5
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 18
+W 02 74
+W 39 2a
+W 1a a5
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 19
+W 02 74
+W 39 2c
+W 1a e5
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 20
+W 02 74
+W 39 2e
+W 1a 95
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 21
+W 02 74
+W 39 30
+W 1a d5
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 22
+W 02 74
+W 39 32
+W 1a b5
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 23
+W 02 74
+W 39 34
+W 1a f5
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 24
+W 02 74
+W 39 36
+W 1a 8d
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 25
+W 02 74
+W 39 38
+W 1a cd
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 26
+W 02 74
+W 39 3a
+W 1a ad
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 27
+W 02 74
+W 39 3c
+W 1a ed
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 28
+W 02 74
+W 39 3e
+W 1a 9d
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 29
+W 02 74
+W 39 40
+W 1a dd
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 30
+W 02 74
+W 39 42
+W 1a bd
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 31
+W 02 74
+W 39 44
+W 1a fd
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 32
+W 02 74
+W 39 46
+W 1a 83
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 33
+W 02 74
+W 39 48
+W 1a c3
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 34
+W 02 74
+W 39 4a
+W 1a a3
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 35
+W 02 74
+W 39 4c
+W 1a e3
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 36
+W 02 74
+W 39 4e
+W 1a 93
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 37
+W 02 74
+W 39 02
+W 1a d3
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 38
+W 02 74
+W 39 1a
+W 1a b3
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 39
+W 02 74
+W 39 50
+W 1a f3
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> set_channel_ble 40
+= err invalid channel
+> set_channel_ble 255
+= err invalid channel
+
+== enable_rx_address
+@ access=100 fail=- script=1f:00,01,c3,07,0f,1f
+> enable_rx_address 0 11223344
+W 02 74
+W 0f 11
+W 10 22
+W 11 33
+W 12 44
+R 1f 00
+W 1f 01
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> enable_rx_address 1 55667788
+W 02 74
+W 20 55
+W 21 66
+W 22 77
+W 23 88
+R 1f 01
+W 1f 03
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> enable_rx_address 2 99aabbcc
+W 02 74
+W 25 99
+R 1f c3
+W 1f c7
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> enable_rx_address 3 ddeeff00
+W 02 74
+W 26 dd
+R 1f 07
+W 1f 0f
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> enable_rx_address 4 01020304
+W 02 74
+W 27 01
+R 1f 0f
+W 1f 1f
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> enable_rx_address 5 05060708
+W 02 74
+W 28 05
+R 1f 1f
+W 1f 3f
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> enable_rx_address 6 090a0b0c
+= err invalid pipe index
+> enable_rx_address 255 00000000
+= err invalid pipe index
+
+== enable_rx_address_errors
+@ access=100 fail=- script=1f:!
+> enable_rx_address 0 11223344
+W 02 74
+W 0f 11
+W 10 22
+W 11 33
+W 12 44
+R 1f !
+= err bus
+@ access=100 fail=3 script=-
+> enable_rx_address 1 55667788
+W 02 74
+W 20 55
+W 21 66 !
+= err bus
+@ access=100 fail=4 script=-
+> enable_rx_address 4 01020304
+W 02 74
+W 27 01
+R 1f 00
+W 1f 10 !
+= err bus
+
+== disable_rx_address
+@ access=100 fail=- script=1f:3f,ff,00
+> disable_rx_address 0
+W 02 74
+R 1f 3f
+W 1f 3e
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> disable_rx_address 5
+W 02 74
+R 1f ff
+W 1f df
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> disable_rx_address 3
+W 02 74
+R 1f 00
+W 1f 00
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> disable_rx_address 6
+= err invalid pipe index
+
+== disable_rx_address_write_error
+@ access=100 fail=3 script=-
+> disable_rx_address 1
+W 02 74
+R 1f 00
+W 1f 00 !
+= err bus
+
+== send_ok
+# setup init len=13
+@ access=100 fail=- script=73:00,00,80
+> send c0ffee01 [0102030405060708090a0b0c0d]
+W 02 74
+W 14 c0
+W 15 ff
+W 16 ee
+W 17 01
+W 0a 0d
+WB 01 [0102030405060708090a0b0c0d]
+W 73 ff
+W 02 75
+R 73 00
+Y
+R 73 00
+Y
+R 73 80
+W 02 74
+W 73 ff
+W 02 76
+= ok
+
+== send_sizes
+# setup init len=13
+@ access=100 fail=- script=73:80
+> send 01020304 []
+W 02 74
+W 14 01
+W 15 02
+W 16 03
+W 17 04
+W 0a 00
+WB 01 []
+W 73 ff
+W 02 75
+R 73 80
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> send c0ffee01 [0102030405060708090a0b0c0d0e]
+= err payload too large
+> send c0ffee01 [42]
+W 02 74
+W 14 c0
+W 15 ff
+W 16 ee
+W 17 01
+W 0a 01
+WB 01 [42]
+W 73 ff
+W 02 75
+R 73 80
+W 02 74
+W 73 ff
+W 02 76
+= ok
+
+== send_without_init
+@ access=100 fail=- script=73:80
+> send c0ffee01 []
+W 02 74
+W 14 c0
+W 15 ff
+W 16 ee
+W 17 01
+W 0a 00
+WB 01 []
+W 73 ff
+W 02 75
+R 73 80
+W 02 74
+W 73 ff
+W 02 76
+= ok
+> send c0ffee01 [42]
+= err payload too large
+
+== send_tx_timeout
+# setup init len=13
+@ access=1000 fail=- script=73:00
+> send c0ffee01 [0102030405060708090a0b0c0d]
+W 02 74
+W 14 c0
+W 15 ff
+W 16 ee
+W 17 01
+W 0a 0d
+WB 01 [0102030405060708090a0b0c0d]
+W 73 ff
+W 02 75
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+W 02 74
+W 73 ff
+W 02 76
+= err radio timeout
+
+== send_tx_done_at_deadline
+# setup init len=13
+@ access=1000 fail=- script=73:00,00,00,00,00,00,00,00,00,80
+> send c0ffee01 [0102030405060708090a0b0c0d]
+W 02 74
+W 14 c0
+W 15 ff
+W 16 ee
+W 17 01
+W 0a 0d
+WB 01 [0102030405060708090a0b0c0d]
+W 73 ff
+W 02 75
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 80
+W 02 74
+W 73 ff
+W 02 76
+= ok
+
+== send_tx_read_error
+# setup init len=13
+@ access=100 fail=- script=73:!
+> send c0ffee01 [0102030405060708090a0b0c0d]
+W 02 74
+W 14 c0
+W 15 ff
+W 16 ee
+W 17 01
+W 0a 0d
+WB 01 [0102030405060708090a0b0c0d]
+W 73 ff
+W 02 75
+R 73 !
+W 02 74
+W 73 ff
+W 02 76
+= err bus
+
+== send_rx_restore_error
+# setup init len=13
+@ access=100 fail=13 script=73:80
+> send c0ffee01 [0102030405060708090a0b0c0d]
+W 02 74
+W 14 c0
+W 15 ff
+W 16 ee
+W 17 01
+W 0a 0d
+WB 01 [0102030405060708090a0b0c0d]
+W 73 ff
+W 02 75
+R 73 80
+W 02 74
+W 73 ff
+W 02 76 !
+= err bus
+
+== send_tx_timeout_rx_error
+# setup init len=13
+@ access=1000 fail=22 script=73:00
+> send c0ffee01 [0102030405060708090a0b0c0d]
+W 02 74
+W 14 c0
+W 15 ff
+W 16 ee
+W 17 01
+W 0a 0d
+WB 01 [0102030405060708090a0b0c0d]
+W 73 ff
+W 02 75
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+Y
+R 73 00
+W 02 74
+W 73 ff
+W 02 76 !
+= err radio timeout
+
+== send_write_errors
+# setup init len=13
+@ access=100 fail=3 script=73:80
+> send c0ffee01 [0102030405060708090a0b0c0d]
+W 02 74
+W 14 c0
+W 15 ff !
+= err bus
+@ access=100 fail=7 script=73:80
+> send c0ffee01 [0102030405060708090a0b0c0d]
+W 02 74
+W 14 c0
+W 15 ff
+W 16 ee
+W 17 01
+W 0a 0d
+WB 01 [0102030405060708090a0b0c0d] !
+= err bus
+
+== receive
+@ access=100 fail=- script=73:00,01,fe,01,01,01 77:05,20,00,ff
+> receive 16
+R 73 00
+= none 0
+> receive 16
+R 73 01
+R 77 05
+RB 01 [a0a1a2a3a4]
+W 73 ff
+= some 5 [a0a1a2a3a4]
+> receive 16
+R 73 fe
+= none 0
+> receive 13
+R 73 01
+R 77 20
+RB 01 [a0a1a2a3a4a5a6a7a8a9aaabac]
+W 73 ff
+= some 13 [a0a1a2a3a4a5a6a7a8a9aaabac]
+> receive 16
+R 73 01
+R 77 00
+RB 01 []
+W 73 ff
+= some 0 []
+> receive 300
+R 73 01
+R 77 ff
+RB 01 [a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e]
+W 73 ff
+= some 255 [a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e]
+
+== receive_errors
+@ access=100 fail=- script=73:!,01 77:!,05
+> receive 16
+R 73 !
+= none 0
+> receive 16
+R 73 01
+R 77 !
+= none 0
+@ access=100 fail=3 script=73:01 77:05
+> receive 16
+R 73 01
+R 77 05
+RB 01 5 !
+= none 0
+@ access=100 fail=4 script=73:01 77:05
+> receive 16
+R 73 01
+R 77 05
+RB 01 [a0a1a2a3a4]
+W 73 ff !
+= some 5 [a0a1a2a3a4]
+@ access=100 fail=1 script=73:01 77:05
+> receive 16
+R 73 !
+= none 0
+
+== dump_typical
+@ access=100 fail=- script=02:76 04:83 07:fc 08:b2 09:0d 0a:0d 0b:7f 1f:01 2a:40 36:45 39:31 73:81 74:70 77:0d
+> dump_state
+--- PAN211x ---
+STATE     : RX
+SPI_CFG   : 3wire_ren=1
+WMODE_CFG0: crc=3B mode=FS32/BLE whiten=1 endian=LE
+WMODE_CFG1: rx_goon=1 fifo=128B dpy=1 enh=0 addr=4B
+RXPIPE_CFG: enabled=0
+CHANNEL   : ch= 49 / freq= 2449 MHz
+PAYLOAD   : rx= 13 tx= 13 bytes
+DATARATE  : 1Mbps
+TRXMODE   : tx=SINGLE rx=CONT presync=0
+RFIRQFLG  : set=TX RX
+RFIRQ_CFG : masked=MAX_RT ADDR_ERR CRC_ERR LEN_ERR PID_ERR RX_TO RX
+STATUS0   : pipe=7 ci_err=0 (FIFO empty)
+STATUS3   : rxlen= 13
+-- reads
+R 02 76
+R 04 83
+R 07 fc
+R 08 b2
+R 1f 01
+R 39 31
+R 09 0d
+R 0a 0d
+R 36 45
+R 2a 40
+R 73 81
+R 0b 7f
+R 74 70
+R 77 0d
+= done
+
+== dump_variants
+@ access=100 fail=- script=02:99 04:00 07:45 08:4d 09:00 0a:20 0b:00 1f:2a 2a:b1 36:75 39:00 73:00 74:a3 77:00
+> dump_state
+--- PAN211x ---
+STATE     : unknown
+SPI_CFG   : 3wire_ren=0
+WMODE_CFG0: crc=1B mode=XN297L whiten=0 endian=BE
+WMODE_CFG1: rx_goon=0 fifo=64B dpy=0 enh=1 addr=3B
+RXPIPE_CFG: enabled=135
+CHANNEL   : ch= 0 / freq= 2400 MHz
+PAYLOAD   : rx= 0 tx= 32 bytes
+DATARATE  : 250kbps
+TRXMODE   : tx=CW rx=TIMEOUT presync=1
+RFIRQFLG  : set=(none)
+RFIRQ_CFG : masked=(none)
+STATUS0   : pipe=2 ci_err=1
+STATUS3   : rxlen= 0
+-- reads
+R 02 99
+R 04 00
+R 07 45
+R 08 4d
+R 1f 2a
+R 39 00
+R 09 00
+R 0a 20
+R 36 75
+R 2a b1
+R 73 00
+R 0b 00
+R 74 a3
+R 77 00
+= done
+@ access=100 fail=- script=02:74 04:7f 07:96 08:31 09:ff 0a:01 0b:24 1f:ff 2a:60 36:55 39:53 73:ff 74:10 77:ff
+> dump_state
+--- PAN211x ---
+STATE     : STB3
+SPI_CFG   : 3wire_ren=0
+WMODE_CFG0: crc=2B mode=XN297L whiten=0 endian=LE
+WMODE_CFG1: rx_goon=0 fifo=128B dpy=1 enh=0 addr=3B
+RXPIPE_CFG: enabled=012345
+CHANNEL   : ch= 83 / freq= 2483 MHz
+PAYLOAD   : rx= 255 tx= 1 bytes
+DATARATE  : 2Mbps
+TRXMODE   : tx=SINGLE rx=SINGLE presync=0
+RFIRQFLG  : set=TX MAX_RT ADDR_ERR CRC_ERR LEN_ERR PID_ERR RX_TO RX
+RFIRQ_CFG : masked=ADDR_ERR PID_ERR
+STATUS0   : pipe=1 ci_err=0
+STATUS3   : rxlen= 255
+-- reads
+R 02 74
+R 04 7f
+R 07 96
+R 08 31
+R 1f ff
+R 39 53
+R 09 ff
+R 0a 01
+R 36 55
+R 2a 60
+R 73 ff
+R 0b 24
+R 74 10
+R 77 ff
+= done
+@ access=100 fail=- script=02:75 04:80 07:20 08:03 09:80 0a:7f 0b:a5 1f:c0 2a:21 36:65 39:ff 73:5a 74:ff 77:80
+> dump_state
+--- PAN211x ---
+STATE     : TX
+SPI_CFG   : 3wire_ren=1
+WMODE_CFG0: crc=OFF mode=FS01 whiten=0 endian=LE
+WMODE_CFG1: rx_goon=0 fifo=64B dpy=0 enh=0 addr=5B
+RXPIPE_CFG: enabled=(none)
+CHANNEL   : ch= 255 / freq= 2655 MHz
+PAYLOAD   : rx= 128 tx= 127 bytes
+DATARATE  : 1Mbps
+TRXMODE   : tx=SINGLE rx=TIMEOUT presync=1
+RFIRQFLG  : set=MAX_RT CRC_ERR LEN_ERR RX_TO
+RFIRQ_CFG : masked=TX ADDR_ERR PID_ERR RX
+STATUS0   : pipe=7 ci_err=1 (FIFO empty)
+STATUS3   : rxlen= 128
+-- reads
+R 02 75
+R 04 80
+R 07 20
+R 08 03
+R 1f c0
+R 39 ff
+R 09 80
+R 0a 7f
+R 36 65
+R 2a 21
+R 73 5a
+R 0b a5
+R 74 ff
+R 77 80
+= done
+@ access=100 fail=- script=02:21 07:10 2a:01
+> dump_state
+--- PAN211x ---
+STATE     : SLEEP
+SPI_CFG   : 3wire_ren=0
+WMODE_CFG0: crc=OFF mode=XN297L whiten=0 endian=LE
+WMODE_CFG1: rx_goon=0 fifo=64B dpy=0 enh=0 addr=2B
+RXPIPE_CFG: enabled=(none)
+CHANNEL   : ch= 0 / freq= 2400 MHz
+PAYLOAD   : rx= 0 tx= 0 bytes
+DATARATE  : 1Mbps
+TRXMODE   : tx=SINGLE rx=SINGLE presync=1
+RFIRQFLG  : set=(none)
+RFIRQ_CFG : masked=(none)
+STATUS0   : pipe=0 ci_err=0
+STATUS3   : rxlen= 0
+-- reads
+R 02 21
+R 04 00
+R 07 10
+R 08 00
+R 1f 00
+R 39 00
+R 09 00
+R 0a 00
+R 36 00
+R 2a 01
+R 73 00
+R 0b 00
+R 74 00
+R 77 00
+= done
+@ access=100 fail=- script=02:04
+> dump_state
+--- PAN211x ---
+STATE     : STB3_INIT
+SPI_CFG   : 3wire_ren=0
+WMODE_CFG0: crc=OFF mode=XN297L whiten=0 endian=LE
+WMODE_CFG1: rx_goon=0 fifo=64B dpy=0 enh=0 addr=2B
+RXPIPE_CFG: enabled=(none)
+CHANNEL   : ch= 0 / freq= 2400 MHz
+PAYLOAD   : rx= 0 tx= 0 bytes
+DATARATE  : 1Mbps
+TRXMODE   : tx=SINGLE rx=SINGLE presync=0
+RFIRQFLG  : set=(none)
+RFIRQ_CFG : masked=(none)
+STATUS0   : pipe=0 ci_err=0
+STATUS3   : rxlen= 0
+-- reads
+R 02 04
+R 04 00
+R 07 00
+R 08 00
+R 1f 00
+R 39 00
+R 09 00
+R 0a 00
+R 36 00
+R 2a 00
+R 73 00
+R 0b 00
+R 74 00
+R 77 00
+= done
+
+== dump_read_errors
+@ access=100 fail=- script=02:! 04:83 07:! 08:b2 09:0d 0a:! 0b:7f 1f:01 2a:40 36:45 39:! 73:! 74:70 77:!
+> dump_state
+--- PAN211x ---
+SPI_CFG   : 3wire_ren=1
+WMODE_CFG1: rx_goon=1 fifo=128B dpy=1 enh=0 addr=4B
+RXPIPE_CFG: enabled=0
+DATARATE  : 1Mbps
+TRXMODE   : tx=SINGLE rx=CONT presync=0
+RFIRQ_CFG : masked=MAX_RT ADDR_ERR CRC_ERR LEN_ERR PID_ERR RX_TO RX
+STATUS0   : pipe=7 ci_err=0 (FIFO empty)
+-- reads
+R 02 !
+R 04 83
+R 07 !
+R 08 b2
+R 1f 01
+R 39 !
+R 09 0d
+R 0a !
+R 36 45
+R 2a 40
+R 73 !
+R 0b 7f
+R 74 70
+R 77 !
+= done
+@ access=100 fail=- script=09:! 0a:0d
+> dump_state
+--- PAN211x ---
+STATE     : unknown
+SPI_CFG   : 3wire_ren=0
+WMODE_CFG0: crc=OFF mode=XN297L whiten=0 endian=LE
+WMODE_CFG1: rx_goon=0 fifo=64B dpy=0 enh=0 addr=2B
+RXPIPE_CFG: enabled=(none)
+CHANNEL   : ch= 0 / freq= 2400 MHz
+DATARATE  : 1Mbps
+TRXMODE   : tx=SINGLE rx=SINGLE presync=0
+RFIRQFLG  : set=(none)
+RFIRQ_CFG : masked=(none)
+STATUS0   : pipe=0 ci_err=0
+STATUS3   : rxlen= 0
+-- reads
+R 02 00
+R 04 00
+R 07 00
+R 08 00
+R 1f 00
+R 39 00
+R 09 !
+R 0a 0d
+R 36 00
+R 2a 00
+R 73 00
+R 0b 00
+R 74 00
+R 77 00
+= done

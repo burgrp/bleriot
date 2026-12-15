@@ -1,0 +1,11 @@
+[package]
+name = "bleriot-mcp2210"
+description = "Linux hidraw driver for the Microchip MCP2210 USB-to-SPI bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true

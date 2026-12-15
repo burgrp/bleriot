@@ -1,0 +1,11 @@
+[package]
+name = "pan211x"
+description = "Driver for the Panchip PAN211x 2.4 GHz transceiver (BLE long-range mode)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bb-spi.workspace = true
+embedded-hal.workspace = true

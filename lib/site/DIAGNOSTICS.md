@@ -3,8 +3,8 @@
 This is the standalone reference for BleRiot diagnostics schema **10**. It
 describes every Registry path published by the hub, the accounting rules behind
 each value, and the corresponding Prometheus names. The implementation is in
-`site/bridge/diag.go`; source counters come from the transaction engine and the
-reconnecting radio supervisor.
+[`src/bridge/diag.rs`](src/bridge/diag.rs); source counters come from the
+transaction engine and the reconnecting radio supervisor.
 
 ## Enabling Diagnostics
 
@@ -24,19 +24,19 @@ trailing `.` from the configured prefix before appending its paths.
 
 ## Types and Lifetime
 
-Every diagnostic register has Registry type `int` and initial metadata:
+Every diagnostic register has Registry type `int` and this metadata:
 
 ```text
 type=int, readOnly=true, diagnostic=true, schema=10
 ```
 
-Metadata is sent when a path is first published by this process. Later updates
-and TTL refreshes omit metadata. The active version is always the value of
-`bleriot.hub.main.schema.version`; metadata retained on an existing Registry
-path is not authoritative.
+Every update and TTL refresh carries this metadata. The Registry replaces a
+register's metadata on each update, so an update without metadata would clear
+it. The active version is always the value of
+`bleriot.hub.main.schema.version`.
 
 The kinds below describe metric semantics. Registry v1.0.12 currently exports
-numeric and boolean Registry values to Prometheus as gauges; strings and `nil`
+numeric and boolean Registry values to Prometheus as gauges; strings and `null`
 are omitted. Consumers should still treat the monotonic values documented here
 as counters.
 
@@ -398,8 +398,8 @@ packet.tx.attempt = packet.tx.success + packet.tx.offline + packet.tx.error
 $$
 
 Each `packet.tx.error` causes one send-error disconnect, and each
-`packet.rx.error` causes one receive-error disconnect, unless another goroutine
-has already dropped that same physical dongle. The drop operation is
+`packet.rx.error` causes one receive-error disconnect, unless another thread or
+task has already dropped that same physical dongle. The drop operation is
 deduplicated by physical-device identity. Idle receive polls and receives while
 offline are not packet attempts and do not increment a receive metric.
 

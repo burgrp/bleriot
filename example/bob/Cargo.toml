@@ -1,0 +1,24 @@
+[package]
+name = "bob"
+description = "BleRiot firmware for the BOB board (PY32F030 + PAN211x)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bleriot-node.workspace = true
+bob-spec.workspace = true
+
+# The hardware part builds only for the MCU, so `cargo test` runs the device
+# logic on the host.
+[target.'cfg(target_os = "none")'.dependencies]
+bleriot-node = { workspace = true, features = ["py32", "rtt"] }
+cortex-m.workspace = true
+cortex-m-rt.workspace = true
+embassy-executor.workspace = true
+embassy-time.workspace = true
+portable-atomic = { workspace = true, features = ["critical-section"] }
+py32-hal = { workspace = true, features = ["py32f030x8", "rt", "memory-x", "time-driver-tim3"] }
+rtt-target.workspace = true
+static_cell.workspace = true

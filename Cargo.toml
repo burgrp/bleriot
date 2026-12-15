@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = [
+    "lib/shared",
+    "lib/node",
+    "lib/site",
+    "lib/site/mcp2210",
+    "lib/site/py32dongle",
+    "lib/site/registry",
+    "drivers/pan211x",
+    "drivers/bb/spi",
+    "example/bob",
+    "example/bob/spec",
+    "example/bob/cmd/dev",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/burgrp/bleriot"
+
+[workspace.dependencies]
+# Workspace crates.
+bleriot-shared = { path = "lib/shared", default-features = false }
+bleriot-node = { path = "lib/node" }
+bleriot-site = { path = "lib/site" }
+bleriot-mcp2210 = { path = "lib/site/mcp2210" }
+bleriot-py32dongle = { path = "lib/site/py32dongle" }
+bleriot-registry = { path = "lib/site/registry" }
+pan211x = { path = "drivers/pan211x" }
+bb-spi = { path = "drivers/bb/spi" }
+bob-spec = { path = "example/bob/spec", default-features = false }
+
+# Host.
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+getrandom = "0.3"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Firmware.
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
+embassy-time = "0.5"
+embedded-hal = "1"
+portable-atomic = { version = "1", default-features = false }
+py32-hal = { version = "0.5", default-features = false }
+rtt-target = "0.6"
+static_cell = "2"

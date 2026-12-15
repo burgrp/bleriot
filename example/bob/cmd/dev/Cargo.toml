@@ -1,0 +1,17 @@
+[package]
+name = "bob-dev"
+description = "Local BOB inventory and BleRiot CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "dev"
+path = "src/main.rs"
+
+[dependencies]
+bleriot-shared = { workspace = true, features = ["std"] }
+bleriot-site.workspace = true
+bob-spec = { workspace = true, features = ["host"] }

@@ -1,0 +1,49 @@
+[package]
+name = "bleriot-site"
+description = "BleRiot Linux hub: engine, polling bridge, diagnostics, CLI, and radio drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["tls"]
+# https:// Registry URLs. The Go hub accepted them, so the feature is on by
+# default; it needs a C toolchain to build the TLS library.
+tls = ["bleriot-registry/rustls"]
+# Hardware-in-the-loop functional tests and benchmarks (two USB radio dongles).
+dongles = []
+
+[dependencies]
+anyhow.workspace = true
+bleriot-mcp2210.workspace = true
+bleriot-node.workspace = true
+bleriot-py32dongle.workspace = true
+bleriot-registry.workspace = true
+bleriot-shared = { workspace = true, features = ["std"] }
+clap.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+libc.workspace = true
+pan211x.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+# Hardware-in-the-loop tests and benchmarks: two USB radio dongles, selected by
+# BLERIOT_DONGLE_HUB and BLERIOT_DONGLE_NODE.
+[[test]]
+name = "dongles"
+required-features = ["dongles"]
+
+[[bench]]
+name = "dongles"
+harness = false
+required-features = ["dongles"]
