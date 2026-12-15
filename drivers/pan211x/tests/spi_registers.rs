@@ -1,4 +1,4 @@
-//! Framing and error paths of `RegistersSpi`.
+//! Framing and error paths of `SpiRegisters`.
 
 mod support;
 
@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use embedded_hal::digital::{self, ErrorKind, ErrorType, OutputPin};
-use pan211x::{Registers, RegistersSpi, SpiBus, SpiError};
+use pan211x::{Registers, SpiBus, SpiError, SpiRegisters};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ev {
@@ -98,9 +98,9 @@ impl OutputPin for Cs {
 
 /// Creates the register interface with a fresh log; `fail` counts operations
 /// after construction.
-fn registers(fail: &[usize]) -> (RegistersSpi<Bus, Cs>, Shared) {
+fn registers(fail: &[usize]) -> (SpiRegisters<Bus, Cs>, Shared) {
     let log = Shared::default();
-    let regs = RegistersSpi::new(Bus(log.clone()), Cs(log.clone())).unwrap();
+    let regs = SpiRegisters::new(Bus(log.clone()), Cs(log.clone())).unwrap();
     {
         let mut log = log.borrow_mut();
         log.events.clear();
@@ -118,12 +118,12 @@ fn events(log: &Shared) -> Vec<Ev> {
 #[test]
 fn new_deselects_the_chip() {
     let log = Shared::default();
-    let _regs = RegistersSpi::new(Bus(log.clone()), Cs(log.clone())).unwrap();
+    let _regs = SpiRegisters::new(Bus(log.clone()), Cs(log.clone())).unwrap();
     assert_eq!(events(&log), [Ev::CsHigh]);
 
     let log = Shared::default();
     log.borrow_mut().fail = vec![1];
-    let result = RegistersSpi::new(Bus(log.clone()), Cs(log.clone()));
+    let result = SpiRegisters::new(Bus(log.clone()), Cs(log.clone()));
     assert_eq!(result.err(), Some(PinFault));
 }
 
@@ -182,7 +182,7 @@ fn access_byte_encodes_the_register_and_direction() {
 #[test]
 fn bus_errors_release_chip_select() {
     // Operation 1 is CS low; later operations are the bus bytes.
-    type Op = fn(&mut RegistersSpi<Bus, Cs>) -> Result<(), SpiError<BusFault, PinFault>>;
+    type Op = fn(&mut SpiRegisters<Bus, Cs>) -> Result<(), SpiError<BusFault, PinFault>>;
     let cases: [(&str, Op, usize, &[Ev]); 7] = [
         ("read access", |r| r.read(0x10).map(drop), 2, &[Ev::CsLow]),
         (

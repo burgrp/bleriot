@@ -5,7 +5,7 @@
 use core::convert::Infallible;
 
 use bb_spi::{IoPin, Master};
-use pan211x::{RegistersSpi, SpiError};
+use pan211x::{SpiError, SpiRegisters};
 use py32_hal::Peri;
 use py32_hal::gpio::{Flex, Level, Output, Pin, Pull, Speed};
 
@@ -85,7 +85,7 @@ impl IoPin for DataPin<'_> {
 }
 
 /// The PAN211x register bus on PY32 GPIO pins.
-pub type Registers<'d> = RegistersSpi<Master<PacedPin<'d>, DataPin<'d>>, PacedPin<'d>>;
+pub type Registers<'d> = SpiRegisters<Master<PacedPin<'d>, DataPin<'d>>, PacedPin<'d>>;
 
 /// The PAN211x node transport on PY32 GPIO pins.
 pub type Radio<'d> = Pan211xRadio<Registers<'d>, EmbassyClock>;
@@ -108,6 +108,6 @@ pub fn radio<'d>(
     let sck = PacedPin(Output::new(sck, Level::Low, SPEED));
     let csn = PacedPin(Output::new(csn, Level::High, SPEED));
     let Ok(bus) = Master::new(sck, DataPin::new(data));
-    let Ok(registers) = RegistersSpi::new(bus, csn);
+    let Ok(registers) = SpiRegisters::new(bus, csn);
     Pan211xRadio::new(registers, EmbassyClock, provisioning)
 }

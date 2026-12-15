@@ -1,9 +1,10 @@
-//! Register sequences shared by the radio modes (Go: `common.go`).
+//! Register sequences behind the [`Pan211x`](crate::Pan211x) operations, and
+//! the state dump.
 
 use core::fmt;
 
 use crate::regs::*;
-use crate::{AddressBle, Clock, Error, Registers};
+use crate::{AccessAddress, Clock, Error, Registers};
 
 /// Maximum wait for TX completion.
 const TX_TIMEOUT_US: u64 = 10_000;
@@ -40,7 +41,7 @@ pub(crate) fn write_all<R: Registers + ?Sized>(
 pub(crate) fn enable_rx_address<R: Registers>(
     r: &mut R,
     pipe_index: u8,
-    addr: &AddressBle,
+    addr: &AccessAddress,
 ) -> Result<(), Error<R::Error>> {
     if pipe_index > 5 {
         return Err(Error::InvalidPipe);
@@ -72,7 +73,8 @@ pub(crate) fn disable_rx_address<R: Registers>(
 /// Reads `reg` until `bit` is set. Gives up with [`Error::Timeout`] once
 /// `timeout_us` has passed on `clock` since polling started. The bit is checked
 /// before the deadline, so a status that arrives with the last read still
-/// counts.
+/// counts. A clock reading earlier than the start of polling counts as no
+/// elapsed time.
 pub(crate) fn poll_bit<R: Registers, C: Clock>(
     r: &mut R,
     clock: &mut C,
@@ -108,37 +110,37 @@ pub(crate) fn ensure_stb3<R: Registers>(r: &mut R) -> Result<(), Error<R::Error>
     write(r, STATE_CFG, STATE_STB3)
 }
 
+/// Writes `addr` to consecutive registers, starting at `start_reg`.
 fn write_addr_bytes<R: Registers>(
     r: &mut R,
     start_reg: u8,
-    addr: &[u8],
+    addr: &AccessAddress,
 ) -> Result<(), Error<R::Error>> {
     for (i, &b) in addr.iter().enumerate() {
-        write(r, start_reg.wrapping_add(i as u8), b)?;
+        write(r, start_reg + i as u8, b)?;
     }
     Ok(())
 }
 
-/// Transmits `payload` and returns to RX.
+/// Transmits `payload` to `dst` and returns to RX.
 ///
-/// A non-empty `dst` is written to TXADDR first. The TX error, if any, takes
-/// precedence, but entering RX is always attempted. Its error is returned only
-/// after a successful TX.
+/// The TX error, if any, takes precedence, but entering RX is always
+/// attempted. Its error is returned only after a successful TX.
 pub(crate) fn send<R: Registers, C: Clock>(
     r: &mut R,
     clock: &mut C,
     max_payload: u8,
-    dst: &[u8],
+    dst: &AccessAddress,
     payload: &[u8],
 ) -> Result<(), Error<R::Error>> {
+    // TXPLLEN_CFG holds the length in one byte, so a payload longer than
+    // 255 bytes fails here and never wraps to a short length.
     let len = match u8::try_from(payload.len()) {
         Ok(len) if len <= max_payload => len,
         _ => return Err(Error::PayloadTooLarge),
     };
     ensure_stb3(r)?;
-    if !dst.is_empty() {
-        write_addr_bytes(r, TXADDR0, dst)?;
-    }
+    write_addr_bytes(r, TXADDR0, dst)?;
     write(r, TXPLLEN_CFG, len)?;
     r.write_buffer(TRX_FIFO, payload).map_err(Error::Bus)?;
     write(r, RFIRQFLG, IRQ_ALL)?;
@@ -208,11 +210,10 @@ fn calibrate<R: Registers, C: Clock>(
     poll_bit(r, clock, status_reg, done_bit, CAL_TIMEOUT_US).map_err(|_| Error::Calibration)
 }
 
-/// Writes key register values with their fields decoded, for debugging
-/// (Go: `DumpState`).
+/// Writes key register values with their fields decoded, for debugging.
 ///
-/// The output matches the Go driver line by line. A register that fails to
-/// read is skipped. Only errors of `out` are returned.
+/// A line is skipped if a register that it shows fails to read. Only errors
+/// of `out` are returned.
 pub fn dump_state<R, W>(r: &mut R, out: &mut W) -> fmt::Result
 where
     R: Registers + ?Sized,
@@ -390,14 +391,16 @@ fn write_irq_names<W: fmt::Write + ?Sized>(out: &mut W, v: u8) -> fmt::Result {
 mod tests {
     use super::*;
 
+    const DST: AccessAddress = [0xC0, 0xFF, 0xEE, 0x01];
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum BusError {
         EnterRx,
         Tx,
     }
 
-    /// Port of Go `sendRegisters`: reads report TX done (or `tx_err`); entering
-    /// RX fails with `rx_err`.
+    /// Registers for [`send`]: reads report TX done (or fail with `tx_err`),
+    /// and entering RX fails with `rx_err`.
     #[derive(Default)]
     struct SendRegisters {
         rx_err: Option<BusError>,
@@ -527,7 +530,7 @@ mod tests {
         };
         let mut clock = ScriptClock::new(&[0]);
         assert_eq!(
-            send(&mut r, &mut clock, 1, &[], &[1]),
+            send(&mut r, &mut clock, 1, &DST, &[1]),
             Err(Error::Bus(BusError::EnterRx))
         );
     }
@@ -541,7 +544,7 @@ mod tests {
         };
         let mut clock = ScriptClock::new(&[0]);
         assert_eq!(
-            send(&mut r, &mut clock, 1, &[], &[1]),
+            send(&mut r, &mut clock, 1, &DST, &[1]),
             Err(Error::Bus(BusError::Tx))
         );
         assert!(r.rx_entered);
@@ -549,14 +552,14 @@ mod tests {
 
     #[test]
     fn send_rejects_payload_longer_than_255_bytes() {
-        // Go truncates len(payload) to uint8; 256 bytes would pass as 0.
+        // The length must not wrap: 256 bytes would pass as 0.
         let mut r = SendRegisters::default();
         let mut clock = ScriptClock::new(&[0]);
         assert_eq!(
-            send(&mut r, &mut clock, 255, &[], &[0; 256]),
+            send(&mut r, &mut clock, 255, &DST, &[0; 256]),
             Err(Error::PayloadTooLarge)
         );
-        assert_eq!(send(&mut r, &mut clock, 255, &[], &[0; 255]), Ok(()));
+        assert_eq!(send(&mut r, &mut clock, 255, &DST, &[0; 255]), Ok(()));
     }
 
     #[test]
@@ -602,7 +605,8 @@ mod tests {
 
     #[test]
     fn poll_treats_a_clock_step_back_as_no_elapsed_time() {
-        // As in Go, a negative elapsed time never times out.
+        // Polling starts at 1_000 µs. The checks at 500 and 0 µs count as no
+        // elapsed time, and the check at 6_000 µs reaches the timeout.
         let mut r = Status {
             ready_after: usize::MAX,
             ..Default::default()

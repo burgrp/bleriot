@@ -1,25 +1,31 @@
-//! Byte-exact register traffic of the Rust driver against the Go driver
-//! (tinygo-drivers `pan211x/v1.0.2`).
+//! Byte-exact register traffic against a trace of the TinyGo driver
+//! `pan211x/v1.0.2` (github.com/burgrp/tinygo-drivers).
 //!
-//! `data/go-pan211x-v1.0.2.golden` was recorded from the Go driver; its header
-//! describes the model. Every section is replayed here with the same inputs on
-//! two backends:
+//! The deployed nodes run that driver. The same register traffic gives the
+//! same radio configuration, so the driver must match the trace byte for byte
+//! to stay compatible with those nodes.
 //!
-//! - [`FakeRegisters`], the twin of the Go recording fake, for all sections;
-//! - the firmware stack, [`pan211x::RegistersSpi`] over [`bb_spi::Master`] on
+//! `data/tinygo-pan211x-v1.0.2.golden` holds the trace; its header describes
+//! the model. Every section is replayed here with the same inputs on two
+//! backends:
+//!
+//! - [`FakeRegisters`], which records each access as the model describes, for
+//!   all sections;
+//! - the firmware stack, [`pan211x::SpiRegisters`] over [`bb_spi::Master`] on
 //!   simulated PAN211x pins, for the sections without injected bus failures.
 //!   The simulated slave decodes the bit stream into the same trace lines.
+//!
+//! The result lines of the trace hold the error messages of the TinyGo driver.
+//! [`trace_error`] gives that text for each [`Error`].
 
 mod support;
 
 use std::fmt::Display;
 
-use pan211x::{
-    ConfigBleLongRange, DriverBleLongRange, Registers, SerialInterface, SpreadFactor, dump_state,
-};
+use pan211x::{Config, Error, Pan211x, Registers, SerialInterface, SpreadFactor, dump_state};
 use support::{ERR, FakeClock, FakeRegisters, Script, Shared, hex, shared, sim_registers};
 
-const GOLDEN: &str = include_str!("data/go-pan211x-v1.0.2.golden");
+const GOLDEN: &str = include_str!("data/tinygo-pan211x-v1.0.2.golden");
 
 /// Golden sections as (name, body), in file order.
 fn sections() -> Vec<(&'static str, String)> {
@@ -60,16 +66,40 @@ fn assert_same(name: &str, backend: &str, expected: &str, actual: &str) {
         .unwrap_or(exp.len().min(act.len()));
     let from = at.saturating_sub(5);
     panic!(
-        "{backend}: section {name} differs from Go at line {}\n--- Go\n{}\n--- Rust\n{}",
+        "{backend}: section {name} differs at line {}\n--- trace\n{}\n--- driver\n{}",
         at + 1,
         exp[from..exp.len().min(at + 5)].join("\n"),
         act[from..act.len().min(at + 5)].join("\n"),
     );
 }
 
+/// The text that the golden trace records for `e`: the error message of the
+/// TinyGo driver, or the bus error itself.
+fn trace_error<E: Display>(e: &Error<E>) -> String {
+    let message = match e {
+        Error::PayloadTooLarge => "payload too large",
+        Error::Timeout => "radio timeout",
+        Error::Calibration => "calibration failed",
+        Error::NoDevice => "no device",
+        Error::InvalidChannel => "invalid channel",
+        Error::InvalidPipe => "invalid pipe index",
+        Error::Bus(e) => return e.to_string(),
+    };
+    message.to_string()
+}
+
+/// The `si` value of an `init` call line in the trace.
+fn si_number(si: SerialInterface) -> u8 {
+    match si {
+        SerialInterface::Spi3W => 0,
+        SerialInterface::Spi4W => 1,
+        SerialInterface::I2c => 2,
+    }
+}
+
 struct Harness<R> {
     st: Shared,
-    drv: DriverBleLongRange<R, FakeClock>,
+    drv: Pan211x<R, FakeClock>,
     out: String,
 }
 
@@ -105,7 +135,7 @@ where
 {
     fn new(st: Shared, registers: R) -> Self {
         Self {
-            drv: DriverBleLongRange::new(registers, FakeClock(st.clone())),
+            drv: Pan211x::new(registers, FakeClock(st.clone())),
             st,
             out: String::new(),
         }
@@ -123,11 +153,11 @@ where
         }
     }
 
-    fn result(&mut self, result: Result<(), pan211x::Error<R::Error>>) {
+    fn result(&mut self, result: Result<(), Error<R::Error>>) {
         self.flush();
         match result {
             Ok(()) => self.emit("= ok"),
-            Err(e) => self.emit(&format!("= err {e}")),
+            Err(e) => self.emit(&format!("= err {}", trace_error(&e))),
         }
     }
 
@@ -144,7 +174,7 @@ where
             st.set_record(false);
             st.configure(100, &[], SETUP_SCRIPT);
         }
-        let result = self.drv.init(&ConfigBleLongRange {
+        let result = self.drv.init(&Config {
             payload_len,
             ..Default::default()
         });
@@ -156,9 +186,9 @@ where
         self.emit(&format!(
             "> init sf={} len={payload_len} si={}",
             spread_factor.as_u8(),
-            si as u8
+            si_number(si)
         ));
-        let result = self.drv.init(&ConfigBleLongRange {
+        let result = self.drv.init(&Config {
             spread_factor,
             payload_len,
             serial_interface: si,
@@ -218,7 +248,7 @@ where
     }
 }
 
-/// The Rust twin of each scenario of the Go golden generator.
+/// Replays the calls of golden section `name`.
 fn run<R>(name: &str, h: &mut Harness<R>)
 where
     R: Registers,
@@ -550,7 +580,7 @@ where
             h.configure(100, &[], &[(0x09, &[ERR]), (0x0a, &[0x0d])]);
             h.dump();
         }
-        _ => panic!("no Rust scenario for golden section {name}"),
+        _ => panic!("no scenario for golden section {name}"),
     }
 }
 
@@ -561,7 +591,7 @@ fn golden_file_covers_all_scenarios() {
 }
 
 #[test]
-fn traffic_matches_go_with_fake_registers() {
+fn traffic_matches_golden_trace_with_fake_registers() {
     for (name, expected) in sections() {
         let st = shared();
         let mut h = Harness::new(st.clone(), FakeRegisters(st.clone()));
@@ -571,7 +601,7 @@ fn traffic_matches_go_with_fake_registers() {
 }
 
 #[test]
-fn traffic_matches_go_through_spi_master_and_pins() {
+fn traffic_matches_golden_trace_through_spi_master_and_pins() {
     let mut compared = Vec::new();
     for (name, expected) in sections() {
         if !without_bus_failures(&expected) {
@@ -585,7 +615,7 @@ fn traffic_matches_go_through_spi_master_and_pins() {
             [] as [String; 0],
             "section {name}"
         );
-        assert_same(name, "RegistersSpi", &expected, &h.out);
+        assert_same(name, "SpiRegisters", &expected, &h.out);
         compared.push(name);
     }
     // Every scenario family runs on the pin-level simulation.

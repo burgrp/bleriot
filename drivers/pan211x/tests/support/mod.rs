@@ -1,6 +1,6 @@
 //! Test doubles for the integration tests.
 //!
-//! - [`FakeRegisters`] mirrors the recording fake of the Go golden generator:
+//! - [`FakeRegisters`] implements the model in the header of the golden trace:
 //!   scripted reads, failure injection by access number, and one trace line
 //!   per access.
 //! - [`FakeClock`] shares the fake's timeline. Each register access costs
@@ -17,15 +17,16 @@ use std::fmt::{self, Write as _};
 use std::rc::Rc;
 
 use pan211x::regs::TRX_FIFO;
-use pan211x::{Clock, Registers, RegistersSpi};
+use pan211x::{Clock, Registers, SpiRegisters};
 
-/// Read-script entry that fails (Go `errMark`).
+/// Script entry for a read that fails. It lies outside the `u8` range of
+/// register values.
 pub const ERR: i16 = -1;
 
 /// Scripted read values per register. The last value repeats.
 pub type Script<'a> = &'a [(u8, &'a [i16])];
 
-/// Formats bytes as lowercase hex without separators, like Go's `%x`.
+/// Formats bytes as lowercase hex digits without separators.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
@@ -143,7 +144,8 @@ impl State {
     }
 }
 
-/// Bus error of [`FakeRegisters`]; displays as `bus`, like the Go fake.
+/// Bus error of [`FakeRegisters`]. It displays as `bus`, the bus error text of
+/// the golden trace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BusError;
 
@@ -529,10 +531,10 @@ impl embedded_hal::digital::OutputPin for SimCs {
     }
 }
 
-/// The firmware register stack: [`RegistersSpi`] over [`bb_spi::Master`].
-pub type SimRegisters = RegistersSpi<bb_spi::Master<SimSck, SimData>, SimCs>;
+/// The firmware register stack: [`SpiRegisters`] over [`bb_spi::Master`].
+pub type SimRegisters = SpiRegisters<bb_spi::Master<SimSck, SimData>, SimCs>;
 
 pub fn sim_registers(st: &Shared) -> SimRegisters {
     let master = bb_spi::Master::new(SimSck(st.clone()), SimData(st.clone())).unwrap();
-    RegistersSpi::new(master, SimCs(st.clone())).unwrap()
+    SpiRegisters::new(master, SimCs(st.clone())).unwrap()
 }

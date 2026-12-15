@@ -1,4 +1,4 @@
-//! [`Registers`] over the PAN211x 3-wire SPI bus (Go: `registers-spi.go`).
+//! [`Registers`] over the PAN211x 3-wire SPI bus.
 
 use core::fmt;
 
@@ -6,7 +6,7 @@ use embedded_hal::digital::OutputPin;
 
 use crate::Registers;
 
-/// Byte-level bus for the PAN211x 3-wire SPI (Go: `SPIBus`).
+/// Byte-level bus for the PAN211x 3-wire SPI.
 ///
 /// This is not `embedded_hal::spi::SpiBus`. DATA is bidirectional, so a write
 /// and a read are separate operations: the chip takes over DATA on the 8th
@@ -48,7 +48,7 @@ impl<SCK: OutputPin, DATA: bb_spi::IoPin> SpiBus for bb_spi::Master<SCK, DATA> {
     }
 }
 
-/// Error of [`RegistersSpi`].
+/// Error of [`SpiRegisters`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpiError<B, P> {
     /// A byte transfer failed. Displays as the bus error itself.
@@ -79,12 +79,12 @@ where
 /// followed by the data bytes. Each operation asserts CS once. CS is released
 /// on every path, error paths included.
 #[derive(Debug)]
-pub struct RegistersSpi<B, CS> {
+pub struct SpiRegisters<B, CS> {
     bus: B,
     cs: CS,
 }
 
-impl<B, CS: OutputPin> RegistersSpi<B, CS> {
+impl<B, CS: OutputPin> SpiRegisters<B, CS> {
     /// Creates the register interface and deselects the chip (CS high).
     ///
     /// CS must already be an output, preferably created high so that it never
@@ -95,14 +95,14 @@ impl<B, CS: OutputPin> RegistersSpi<B, CS> {
     }
 }
 
-impl<B, CS> RegistersSpi<B, CS> {
+impl<B, CS> SpiRegisters<B, CS> {
     /// Releases the bus and the chip-select pin.
     pub fn release(self) -> (B, CS) {
         (self.bus, self.cs)
     }
 }
 
-impl<B: SpiBus, CS: OutputPin> RegistersSpi<B, CS> {
+impl<B: SpiBus, CS: OutputPin> SpiRegisters<B, CS> {
     /// Runs `op` with CS asserted. CS is released whatever `op` returns. A bus
     /// error takes precedence over a failed release.
     fn transaction<T>(
@@ -121,7 +121,7 @@ impl<B: SpiBus, CS: OutputPin> RegistersSpi<B, CS> {
     }
 }
 
-impl<B: SpiBus, CS: OutputPin> Registers for RegistersSpi<B, CS> {
+impl<B: SpiBus, CS: OutputPin> Registers for SpiRegisters<B, CS> {
     type Error = SpiError<B::Error, CS::Error>;
 
     fn read(&mut self, reg: u8) -> Result<u8, Self::Error> {

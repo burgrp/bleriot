@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use bleriot_mcp2210::{DEFAULT_SPI_CONFIG, Device};
 use bleriot_shared::config::SpreadFactor;
 use bleriot_shared::protocol::PACKET_LEN;
-use pan211x::{ConfigBleLongRange, DriverBleLongRange, SerialInterface};
+use pan211x::{Config, Pan211x, SerialInterface};
 
 use crate::engine::BoxError;
 use leds::{LED_GREEN_PIN, LED_RED_PIN, Led};
@@ -57,7 +57,7 @@ impl pan211x::Clock for HostClock {
     }
 }
 
-type Driver = DriverBleLongRange<McpRegisters<Device>, HostClock>;
+type Driver = Pan211x<McpRegisters<Device>, HostClock>;
 
 struct Inner {
     /// `None` once the dongle is closed, which also closes the MCP2210.
@@ -89,8 +89,7 @@ impl Dongle {
         rx_addr: [u8; 4],
     ) -> Result<Dongle, Error> {
         device.configure(DEFAULT_SPI_CONFIG, &[LED_RED_PIN, LED_GREEN_PIN])?;
-        let mut driver =
-            DriverBleLongRange::new(McpRegisters::new(device), HostClock(Instant::now()));
+        let mut driver = Pan211x::new(McpRegisters::new(device), HostClock(Instant::now()));
         start_radio(&mut driver, channel, spread_factor, rx_addr)?;
         let inner = Arc::new(Mutex::new(Inner {
             driver: Some(driver),
@@ -172,7 +171,7 @@ fn start_radio(
     spread_factor: SpreadFactor,
     rx_addr: [u8; 4],
 ) -> Result<(), pan211x::Error<TransportError>> {
-    driver.init(&ConfigBleLongRange {
+    driver.init(&Config {
         payload_len: PACKET_LEN as u8,
         serial_interface: SerialInterface::Spi3W,
         spread_factor: driver_spread_factor(spread_factor),

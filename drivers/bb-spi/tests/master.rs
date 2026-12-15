@@ -107,7 +107,8 @@ fn master(bus: &Shared) -> Master<Sck, Data> {
     m
 }
 
-/// The pin sequence of Go `Master.WriteByte` for `b`, written out bit by bit.
+/// The pin sequence that [`Master::write_byte`] must produce for `b`, written
+/// out bit by bit.
 fn expected_write(b: u8) -> Vec<Ev> {
     let level = |n| if bit(b, n) { Ev::DataHigh } else { Ev::DataLow };
     let mut evs = vec![Ev::DataOut];

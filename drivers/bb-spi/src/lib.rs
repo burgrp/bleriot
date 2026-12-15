@@ -7,8 +7,6 @@
 //! releases DATA (switches it to input) after the 8th rising edge and before
 //! the 8th falling edge. The slave can then drive the response of a read
 //! command without bus contention.
-//!
-//! Port of `github.com/burgrp/tinygo-drivers/bb/spi` (tag `pan211x/v1.0.2`).
 #![no_std]
 
 use core::fmt;

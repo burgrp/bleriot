@@ -10,7 +10,7 @@
 use core::fmt;
 
 use bleriot_shared::protocol::PACKET_LEN;
-use pan211x::{Clock, ConfigBleLongRange, DriverBleLongRange, Error, Registers, SerialInterface};
+use pan211x::{Clock, Config, Error, Pan211x, Registers, SerialInterface};
 
 use crate::{ADDR_LEN, MAX_RF_CHANNEL, Provisioning, Radio, SpreadFactor};
 
@@ -31,7 +31,7 @@ enum State {
 
 /// [`Radio`] over a PAN211x driver with register bus `R` and clock `C`.
 pub struct Pan211xRadio<R, C> {
-    driver: DriverBleLongRange<R, C>,
+    driver: Pan211x<R, C>,
     address: [u8; ADDR_LEN],
     channel: u8,
     spread_factor: pan211x::SpreadFactor,
@@ -59,12 +59,12 @@ where
         if provisioning.channel > MAX_RF_CHANNEL {
             return Err(Error::InvalidChannel);
         }
-        let mut radio = Self::with_driver(DriverBleLongRange::new(registers, clock), provisioning);
+        let mut radio = Self::with_driver(Pan211x::new(registers, clock), provisioning);
         radio.initialize();
         Ok(radio)
     }
 
-    fn with_driver(driver: DriverBleLongRange<R, C>, provisioning: &Provisioning) -> Self {
+    fn with_driver(driver: Pan211x<R, C>, provisioning: &Provisioning) -> Self {
         Pan211xRadio {
             driver,
             address: provisioning.address,
@@ -79,7 +79,7 @@ where
     }
 
     /// Returns the driver, for example to reach its register bus.
-    pub fn driver_mut(&mut self) -> &mut DriverBleLongRange<R, C> {
+    pub fn driver_mut(&mut self) -> &mut Pan211x<R, C> {
         &mut self.driver
     }
 
@@ -136,7 +136,7 @@ where
 
     // Each attempt reuses the driver and its bus.
     fn configure(&mut self) -> Result<(), Error<R::Error>> {
-        self.driver.init(&ConfigBleLongRange {
+        self.driver.init(&Config {
             payload_len: PACKET_LEN as u8,
             serial_interface: SerialInterface::Spi3W,
             spread_factor: self.spread_factor,
@@ -272,7 +272,7 @@ mod tests {
         clock: &FakeClock,
     ) -> Pan211xRadio<FakeRegisters, FakeClock> {
         let mut radio = Pan211xRadio::with_driver(
-            DriverBleLongRange::new(registers, clock.clone()),
+            Pan211x::new(registers, clock.clone()),
             &Provisioning::default(),
         );
         radio.state = State::Ready { replied: false };

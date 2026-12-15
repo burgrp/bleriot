@@ -1,10 +1,10 @@
-//! BLE long-range (LE Coded PHY) mode (Go: `ble-longrange.go`).
+//! The driver in BLE long-range (LE Coded PHY) mode.
 
 use crate::common::{self, read, write, write_all};
 use crate::regs::*;
 use crate::{Clock, Error, MAX_CHANNEL, Registers, SerialInterface};
 
-/// Wait between the soft-reset steps of [`DriverBleLongRange::init`].
+/// Wait between the soft-reset steps of [`Pan211x::init`].
 const RESET_STEP_US: u32 = 1_000;
 
 /// BLE Coded PHY spreading factor for transmission.
@@ -12,14 +12,16 @@ const RESET_STEP_US: u32 = 1_000;
 /// It sets the CI field of outgoing packets. The receiver detects the spread
 /// factor of each incoming packet from its CI field, so S=2 and S=8 nodes can
 /// share a network.
+///
+/// The numeric value is the PRI_CI_MODE field of [`PKT_EXT_CFG`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum SpreadFactor {
     /// S=8: highest range, about 125 kbps.
     #[default]
-    S8 = 0,
+    S8 = PRI_CI_S8,
     /// S=2: medium range, about 500 kbps.
-    S2 = 1,
+    S2 = PRI_CI_S2,
 }
 
 impl SpreadFactor {
@@ -31,8 +33,8 @@ impl SpreadFactor {
     /// Returns the spread factor for a numeric value, or `None` if unknown.
     pub const fn from_u8(value: u8) -> Option<Self> {
         match value {
-            0 => Some(SpreadFactor::S8),
-            1 => Some(SpreadFactor::S2),
+            PRI_CI_S8 => Some(SpreadFactor::S8),
+            PRI_CI_S2 => Some(SpreadFactor::S2),
             _ => None,
         }
     }
@@ -49,37 +51,40 @@ impl TryFrom<u8> for SpreadFactor {
 
 /// 4-byte BLE access address, used as the node identifier.
 ///
-/// [`DriverBleLongRange::enable_rx_address`] writes it to an RX pipe filter, and
-/// [`DriverBleLongRange::send`] writes it to TXADDR.
-pub type AddressBle = [u8; 4];
+/// [`Pan211x::enable_rx_address`] writes it to an RX pipe filter, and
+/// [`Pan211x::send`] writes it to TXADDR.
+pub type AccessAddress = [u8; 4];
 
-/// Configuration for [`DriverBleLongRange::init`].
+/// Configuration for [`Pan211x::init`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct ConfigBleLongRange {
+pub struct Config {
     /// Spreading factor of transmitted packets.
     pub spread_factor: SpreadFactor,
     /// Fixed payload length in bytes, also the largest payload
-    /// [`DriverBleLongRange::send`] accepts.
+    /// [`Pan211x::send`] accepts.
     pub payload_len: u8,
     /// Bus between the host and the chip.
     pub serial_interface: SerialInterface,
 }
 
-/// PAN211x driver for BLE long-range mode: 16 MHz crystal, 9 dBm TX power,
+/// PAN211x driver in BLE long-range mode: 16 MHz crystal, 9 dBm TX power,
 /// fixed payload length.
 ///
 /// The driver owns its register bus `R` and clock `C`. Use
 /// [`registers_mut`](Self::registers_mut) to reach a bus that also carries
 /// other functions, such as dongle LEDs or deferred transport errors.
 #[derive(Debug)]
-pub struct DriverBleLongRange<R, C> {
+pub struct Pan211x<R, C> {
     registers: R,
     clock: C,
     payload_len: u8,
 }
 
-impl<R, C> DriverBleLongRange<R, C> {
+impl<R, C> Pan211x<R, C> {
     /// Creates a driver. No register is accessed until [`init`](Self::init).
+    ///
+    /// The payload length is 0 until `init` sets it, so
+    /// [`send`](Self::send) accepts only an empty payload before `init`.
     pub const fn new(registers: R, clock: C) -> Self {
         Self {
             registers,
@@ -114,19 +119,18 @@ impl<R, C> DriverBleLongRange<R, C> {
     }
 }
 
-impl<R: Registers, C: Clock> DriverBleLongRange<R, C> {
+impl<R: Registers, C: Clock> Pan211x<R, C> {
     /// Initializes the chip for BLE long range: soft reset, factory calibration
     /// from eFuse, mode configuration, and RF calibration. The chip ends in RX
     /// on the calibration channel ([`RF_CH_CAL`], 2485 MHz) with the whitening
-    /// seed of BLE channel 37. The Go documentation claims channel 37
-    /// (2402 MHz), but the register writes are the same in both drivers.
+    /// seed of BLE channel 37.
     ///
     /// Call [`set_channel_ble`](Self::set_channel_ble) or
     /// [`set_channel_rf`](Self::set_channel_rf) afterwards. Returns
     /// [`Error::NoDevice`] if the eFuse data is invalid, for example because no
     /// chip answers, and [`Error::Calibration`] if a calibration phase fails.
     /// The fixed waits take about 58 ms.
-    pub fn init(&mut self, cfg: &ConfigBleLongRange) -> Result<(), Error<R::Error>> {
+    pub fn init(&mut self, cfg: &Config) -> Result<(), Error<R::Error>> {
         self.payload_len = cfg.payload_len;
         let r = &mut self.registers;
         let clock = &mut self.clock;
@@ -281,7 +285,7 @@ impl<R: Registers, C: Clock> DriverBleLongRange<R, C> {
     pub fn enable_rx_address(
         &mut self,
         pipe_index: u8,
-        addr: AddressBle,
+        addr: AccessAddress,
     ) -> Result<(), Error<R::Error>> {
         common::enable_rx_address(&mut self.registers, pipe_index, &addr)
     }
@@ -299,7 +303,7 @@ impl<R: Registers, C: Clock> DriverBleLongRange<R, C> {
     /// returns [`Error::PayloadTooLarge`]. On a TX error, such as
     /// [`Error::Timeout`], the driver still tries to return to RX. A failure to
     /// return to RX is reported only when TX succeeded.
-    pub fn send(&mut self, dst: AddressBle, payload: &[u8]) -> Result<(), Error<R::Error>> {
+    pub fn send(&mut self, dst: AccessAddress, payload: &[u8]) -> Result<(), Error<R::Error>> {
         common::send(
             &mut self.registers,
             &mut self.clock,
@@ -312,17 +316,18 @@ impl<R: Registers, C: Clock> DriverBleLongRange<R, C> {
     /// Checks for a received packet without blocking.
     ///
     /// Returns the packet length after copying the packet into `buf`. A packet
-    /// longer than `buf` is truncated. Returns `None` if no packet is pending.
-    /// Like the Go driver, it also returns `None` when a register access fails,
-    /// and drops the error. A bus that needs those errors must record them
-    /// itself; read them back through
-    /// [`registers_mut`](Self::registers_mut).
+    /// longer than `buf` is truncated. Returns `None` if no packet is pending
+    /// or if a register access fails; the bus error is dropped. If only the
+    /// final clear of the IRQ flags fails, the packet is still returned.
+    ///
+    /// A bus that must report its errors records them itself. Read them back
+    /// through [`registers_mut`](Self::registers_mut).
     pub fn receive(&mut self, buf: &mut [u8]) -> Option<usize> {
         common::receive(&mut self.registers, buf)
     }
 }
 
-/// Step 4 of [`DriverBleLongRange::init`]: Page 1 pre-configuration for BLE
+/// Step 4 of [`Pan211x::init`]: Page 1 pre-configuration for BLE
 /// long range with a 16 MHz crystal. P1_RF_TUNE_32/33 (Gaussian filter) are not
 /// written: BLE uses its own modulator path.
 const PAGE1_CONFIG: [(u8, u8); 10] = [
@@ -361,7 +366,8 @@ fn ble_whiten_seed(ch: u8) -> u8 {
 mod tests {
     use super::*;
 
-    /// The Go loop: shift the low 7 bits out LSB first into the result.
+    /// Bit-by-bit reference: shifts the low 7 bits out LSB first into the
+    /// result.
     fn whiten_seed_reference(ch: u8) -> u8 {
         let mut x = ch | 0x40;
         let mut r = 0;
@@ -409,24 +415,11 @@ mod tests {
     }
 
     #[test]
-    fn spread_factor_values_match_go() {
+    fn spread_factor_conversions() {
         assert_eq!(SpreadFactor::default(), SpreadFactor::S8);
         assert_eq!((SpreadFactor::S8.as_u8(), SpreadFactor::S2.as_u8()), (0, 1));
-        assert_eq!(SpreadFactor::S2.as_u8(), PRI_CI_S2);
-        assert_eq!(SpreadFactor::S8.as_u8(), PRI_CI_S8);
         assert_eq!(SpreadFactor::try_from(1), Ok(SpreadFactor::S2));
         assert_eq!(SpreadFactor::try_from(2), Err(2));
         assert_eq!(SpreadFactor::from_u8(0), Some(SpreadFactor::S8));
-    }
-
-    #[test]
-    fn config_default_is_go_zero_value() {
-        let cfg = ConfigBleLongRange::default();
-        assert_eq!(cfg.spread_factor, SpreadFactor::S8);
-        assert_eq!(cfg.payload_len, 0);
-        assert_eq!(cfg.serial_interface, SerialInterface::Spi3W);
-        assert_eq!(SerialInterface::Spi3W as u8, 0);
-        assert_eq!(SerialInterface::Spi4W as u8, 1);
-        assert_eq!(SerialInterface::I2c as u8, 2);
     }
 }

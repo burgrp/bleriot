@@ -7,18 +7,17 @@ use std::fmt;
 use std::rc::Rc;
 
 use pan211x::{
-    Clock, ConfigBleLongRange, DriverBleLongRange, Error, MAX_CHANNEL, Registers, SerialInterface,
-    SpreadFactor,
+    Clock, Config, Error, MAX_CHANNEL, Pan211x, Registers, SerialInterface, SpreadFactor,
 };
 use support::{BusError, FakeClock, FakeRegisters, shared};
 
 #[test]
-fn error_messages_match_go() {
+fn error_messages() {
     let cases: [(Error<BusError>, &str); 7] = [
         (Error::PayloadTooLarge, "payload too large"),
-        (Error::Timeout, "radio timeout"),
+        (Error::Timeout, "radio timed out"),
         (Error::Calibration, "calibration failed"),
-        (Error::NoDevice, "no device"),
+        (Error::NoDevice, "PAN211x not found"),
         (Error::InvalidChannel, "invalid channel"),
         (Error::InvalidPipe, "invalid pipe index"),
         (Error::Bus(BusError), "bus"),
@@ -62,7 +61,7 @@ fn bus_errors_are_transparent() {
     assert_eq!(e.source().unwrap().to_string(), "USB timeout");
 
     let boxed: Box<dyn std::error::Error + Send + Sync> = Error::<BusError>::Timeout.into();
-    assert_eq!(boxed.to_string(), "radio timeout");
+    assert_eq!(boxed.to_string(), "radio timed out");
 }
 
 #[test]
@@ -71,7 +70,7 @@ fn driver_borrows_its_bus_and_clock() {
     let mut regs = FakeRegisters(st.clone());
     let mut clock = FakeClock(st.clone());
     st.borrow_mut().configure(0, &[], &[(0x73, &[0x80])]);
-    let mut drv = DriverBleLongRange::new(&mut regs, &mut clock);
+    let mut drv = Pan211x::new(&mut regs, &mut clock);
     assert_eq!(drv.send([1, 2, 3, 4], &[]), Ok(()));
     let (FakeRegisters(regs_state), _) = drv.release();
     let trace = regs_state.borrow_mut().take_trace();
@@ -81,7 +80,7 @@ fn driver_borrows_its_bus_and_clock() {
 #[test]
 fn accessors_reach_the_bus_and_the_clock() {
     let st = shared();
-    let mut drv = DriverBleLongRange::new(FakeRegisters(st.clone()), FakeClock(st.clone()));
+    let mut drv = Pan211x::new(FakeRegisters(st.clone()), FakeClock(st.clone()));
     st.borrow_mut().configure(0, &[], &[(0x2a, &[0x40])]);
     assert_eq!(drv.registers_mut().read(0x2a), Ok(0x40));
     drv.clock_mut().delay_us(5);
@@ -142,7 +141,7 @@ fn receive_errors_stay_available_through_the_bus() {
         inner: FakeRegisters(st.clone()),
         error: None,
     };
-    let mut drv = DriverBleLongRange::new(bus, FakeClock(st.clone()));
+    let mut drv = Pan211x::new(bus, FakeClock(st.clone()));
     let mut buf = [0; 16];
 
     st.borrow_mut().configure(0, &[1], &[]);
@@ -181,14 +180,14 @@ fn default_yield_does_nothing_and_references_forward() {
 }
 
 #[test]
-fn public_values_match_go() {
+fn public_constants_and_defaults() {
     assert_eq!(MAX_CHANNEL, 83);
     assert_eq!(SpreadFactor::S8 as u8, 0);
     assert_eq!(SpreadFactor::S2 as u8, 1);
     assert_eq!(SerialInterface::default(), SerialInterface::Spi3W);
     assert_eq!(
-        ConfigBleLongRange::default(),
-        ConfigBleLongRange {
+        Config::default(),
+        Config {
             spread_factor: SpreadFactor::S8,
             payload_len: 0,
             serial_interface: SerialInterface::Spi3W,
