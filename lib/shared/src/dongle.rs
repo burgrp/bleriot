@@ -111,9 +111,9 @@ pub enum FrameError {
 impl fmt::Display for FrameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            FrameError::Frame => "dongle: invalid frame",
-            FrameError::Version => "dongle: unsupported protocol version",
-            FrameError::Buffer => "dongle: frame buffer too small",
+            FrameError::Frame => "invalid frame",
+            FrameError::Version => "unsupported protocol version",
+            FrameError::Buffer => "frame buffer too small",
         })
     }
 }

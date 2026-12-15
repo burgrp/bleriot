@@ -1,13 +1,15 @@
 //! The local BOB inventory and BleRiot CLI.
 
+use std::process::ExitCode;
+
 use bleriot_shared::config::SpreadFactor;
 use bleriot_shared::inventory::{Channel, Instance, Inventory};
 use bob_spec::Config;
 
-fn main() {
+fn main() -> ExitCode {
+    // A node with the faster spreading factor needs a channel of its own, for
+    // example `Channel::new("near", 38, SpreadFactor::S2)`.
     let far = Channel::new("far", 37, SpreadFactor::S8);
-    // A second channel for a node that uses the faster spreading factor.
-    let _near = Channel::new("near", 38, SpreadFactor::S2);
 
     bleriot_site::cli::start(Inventory(vec![Instance {
         name: "bob".into(),
@@ -23,5 +25,5 @@ fn main() {
         }
         .into(),
         ..Instance::default()
-    }]));
+    }]))
 }

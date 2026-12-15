@@ -4,10 +4,12 @@
 //! [`start`]:
 //!
 //! ```no_run
+//! use std::process::ExitCode;
+//!
 //! use bleriot_shared::inventory::Inventory;
 //!
-//! fn main() {
-//!     bleriot_site::cli::start(Inventory(vec![/* instances */]));
+//! fn main() -> ExitCode {
+//!     bleriot_site::cli::start(Inventory(vec![/* instances */]))
 //! }
 //! ```
 //!
@@ -21,6 +23,7 @@ mod new;
 mod node;
 
 use std::ffi::OsString;
+use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -155,12 +158,15 @@ enum NodeCommand {
 }
 
 /// Builds and runs the command tree for `inventory`, the single entry point a
-/// site binary calls from `main`. On error it prints the message and exits
-/// with status 1.
-pub fn start(inventory: Inventory) {
-    if let Err(err) = run(inventory, std::env::args_os()) {
-        eprintln!("Error: {err:#}");
-        std::process::exit(1);
+/// site binary calls from `main`. On error it prints the message and returns
+/// [`ExitCode::FAILURE`].
+pub fn start(inventory: Inventory) -> ExitCode {
+    match run(inventory, std::env::args_os()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {err:#}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -202,8 +208,8 @@ where
     }
 }
 
-// Debug logging covers the BleRiot crates only, as the Go hub's application
-// logger did; library internals such as HTTP connection pooling stay at info.
+// Debug logging covers the BleRiot crates only; library internals such as
+// HTTP connection pooling stay at info.
 const DEBUG_FILTER: &str = "info,bleriot_site=debug,bleriot_registry=debug,bleriot_py32_dongle=debug,bleriot_mcp2210=debug";
 
 fn init_logging(debug: bool) {
@@ -278,7 +284,8 @@ fn instance_names(inventory: &Inventory) -> String {
     names.join(", ")
 }
 
-/// Parses a Go-style duration such as `50ms`, `1.5s`, or `1h30m`.
+/// Parses a duration such as `50ms`, `1.5s`, or `1h30m` (units `ns`, `us`,
+/// `µs`, `ms`, `s`, `m`, and `h`).
 pub fn parse_duration(text: &str) -> Result<Duration, String> {
     let invalid = || format!("invalid duration {text:?}");
     if text == "0" {
@@ -316,7 +323,7 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
     Duration::try_from_secs_f64(total).map_err(|_| invalid())
 }
 
-/// Formats a duration in the Go style accepted by [`parse_duration`].
+/// Formats a duration in the syntax that [`parse_duration`] accepts.
 pub fn format_duration(duration: Duration) -> String {
     let nanos = duration.as_nanos();
     if nanos == 0 {

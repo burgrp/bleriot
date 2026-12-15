@@ -45,11 +45,6 @@ pub trait HidTransport: Send {
     /// `timeout` for it. Fails with [`io::ErrorKind::WouldBlock`] when none is
     /// available; the read is retried until the command deadline.
     fn read_report(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize>;
-
-    /// Releases the handle, reporting any close error. The default just drops it.
-    fn close(self: Box<Self>) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 /// An open connection to one MCP2210.
@@ -58,8 +53,8 @@ pub trait HidTransport: Send {
 /// within 250 ms fails with [`Error::CommandTimeout`]. Dropping the device
 /// closes it.
 pub struct Device {
-    /// The HID handle; `None` once closed.
-    hid: Option<Box<dyn HidTransport>>,
+    /// The HID handle.
+    hid: Box<dyn HidTransport>,
     /// SPI parameters programmed by `configure`.
     cfg: Option<SpiConfig>,
     /// Bounds one command exchange; tests shorten it.
@@ -92,7 +87,7 @@ impl Device {
     /// Wraps an already-open HID transport, such as a test double.
     pub fn from_transport(transport: impl HidTransport + 'static) -> Device {
         Device {
-            hid: Some(Box::new(transport)),
+            hid: Box::new(transport),
             cfg: None,
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
             last_tx_bytes: None,
@@ -181,15 +176,6 @@ impl Device {
         Ok(rx)
     }
 
-    /// Releases the HID handle. Closing again is a no-op; later commands fail
-    /// with [`Error::Closed`].
-    pub fn close(&mut self) -> Result<(), Error> {
-        match self.hid.take() {
-            Some(hid) => hid.close().map_err(Error::Io),
-            None => Ok(()),
-        }
-    }
-
     /// Returns the SPI parameters programmed by `configure`, or the default if
     /// it was never called.
     fn spi_config(&self) -> SpiConfig {
@@ -209,7 +195,7 @@ impl Device {
     /// so a wedged device cannot loop forever). One deadline covers the write,
     /// the reads, and the discarded responses.
     fn command(&mut self, req: &[u8; REPORT_LEN]) -> Result<[u8; REPORT_LEN], Error> {
-        let hid = self.hid.as_mut().ok_or(Error::Closed)?;
+        let hid = &mut self.hid;
         let mut report = [0; REPORT_LEN + 1];
         report[1..].copy_from_slice(req);
         let deadline = Instant::now() + self.command_timeout;
@@ -248,17 +234,9 @@ impl Device {
     }
 }
 
-impl Drop for Device {
-    fn drop(&mut self) {
-        // Drop cannot report errors; call close to observe them.
-        let _ = self.close();
-    }
-}
-
 impl fmt::Debug for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Device")
-            .field("open", &self.hid.is_some())
             .field("cfg", &self.cfg)
             .field("last_tx_bytes", &self.last_tx_bytes)
             .field("gpio_values", &self.gpio_values)

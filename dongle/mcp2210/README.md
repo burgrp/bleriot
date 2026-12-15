@@ -233,14 +233,12 @@ Benchmarks report `ms/op`, `retries/op`, and `timeouts/op`.
 
 ## Hardware validation
 
-The results in this section were measured with the Go host implementation,
-before the port to Rust. The Rust host has not been validated on hardware yet;
-repeat the functional tests and benchmarks above to validate it.
+On 2026-12-15, the Rust host passed the functional tests with a mixed
+MCP2210/PY32 pair: GET, SET, unknown-register NULL, and clear-value tests for S8
+and S2. Each dongle served as hub in a separate run.
 
-On 2026-12-01, a mixed MCP2210/PY32 pair passed GET, SET, unknown-register NULL,
-and clear-value tests for S8 and S2.
-Each dongle served as hub in a separate run.
-Both arrangements also passed with Go's race detector.
+The measurements below were made with the earlier Go host implementation,
+before the port to Rust. Repeat the benchmarks above to measure the Rust host.
 
 ### Same-type measurements (2026-12-02)
 

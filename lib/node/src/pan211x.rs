@@ -19,9 +19,15 @@ pub const REPLY_TIMEOUT_US: u64 = 30_000_000;
 /// Wait between failed initialization attempts (5 s).
 pub const INIT_RETRY_US: u64 = 5_000_000;
 
-const RADIO_READY: u8 = 1 << 0;
-const REPLY_SENT: u8 = 1 << 1;
-const INIT_ERROR_REPORTED: u8 = 1 << 2;
+/// Whether the radio receives, and what the transport has already reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// The radio needs initialization. `error_reported` is set once a failed
+    /// initialization is reported, so a series of failures reports only the first.
+    Offline { error_reported: bool },
+    /// The radio receives. `replied` is set after a successful transmission.
+    Ready { replied: bool },
+}
 
 /// [`Radio`] over a PAN211x driver with register bus `R` and clock `C`.
 pub struct Pan211xRadio<R, C> {
@@ -30,7 +36,7 @@ pub struct Pan211xRadio<R, C> {
     channel: u8,
     spread_factor: pan211x::SpreadFactor,
     next_attempt_us: u64,
-    status: u8,
+    state: State,
     interrupted: bool,
 }
 
@@ -65,7 +71,9 @@ where
             channel: provisioning.channel,
             spread_factor: driver_spread_factor(provisioning.spread_factor),
             next_attempt_us: 0,
-            status: 0,
+            state: State::Offline {
+                error_reported: false,
+            },
             interrupted: false,
         }
     }
@@ -75,22 +83,28 @@ where
         &mut self.driver
     }
 
+    fn is_ready(&self) -> bool {
+        matches!(self.state, State::Ready { .. })
+    }
+
     fn receive_at(&mut self, now_us: u64, buf: &mut [u8]) -> Option<usize> {
         if now_us >= self.next_attempt_us {
-            if self.status & RADIO_READY != 0 {
-                let had_contact = self.status & REPLY_SENT != 0;
-                self.status = 0;
-                self.interrupted = true;
-                if had_contact {
-                    report!("PAN211x: reply timeout; restarting");
+            match self.state {
+                State::Ready { replied } => {
+                    self.state = State::Offline {
+                        error_reported: false,
+                    };
+                    self.interrupted = true;
+                    if replied {
+                        report!("PAN211x: reply timeout; restarting");
+                    }
+                    // The application gets one offline poll before initialization.
                 }
-                // The application gets one offline poll before initialization.
-            } else {
-                self.initialize();
+                State::Offline { .. } => self.initialize(),
             }
             return None;
         }
-        if self.status & RADIO_READY == 0 {
+        if !self.is_ready() {
             return None;
         }
         self.driver.receive(buf)
@@ -101,15 +115,21 @@ where
         let now_us = self.driver.clock_mut().now_us();
         match result {
             Ok(()) => {
-                self.status = RADIO_READY;
+                self.state = State::Ready { replied: false };
                 self.next_attempt_us = now_us.saturating_add(REPLY_TIMEOUT_US);
             }
             Err(err) => {
                 self.next_attempt_us = now_us.saturating_add(INIT_RETRY_US);
-                if self.status & INIT_ERROR_REPORTED == 0 {
+                if self.state
+                    != (State::Offline {
+                        error_reported: true,
+                    })
+                {
                     report!("PAN211x: init failed: {}", err);
                 }
-                self.status = INIT_ERROR_REPORTED;
+                self.state = State::Offline {
+                    error_reported: true,
+                };
             }
         }
     }
@@ -142,7 +162,9 @@ where
             .clock_mut()
             .now_us()
             .saturating_add(REPLY_TIMEOUT_US);
-        self.status |= REPLY_SENT;
+        if let State::Ready { replied } = &mut self.state {
+            *replied = true;
+        }
         Ok(())
     }
 
@@ -253,7 +275,7 @@ mod tests {
             DriverBleLongRange::new(registers, clock.clone()),
             &Provisioning::default(),
         );
-        radio.status = RADIO_READY;
+        radio.state = State::Ready { replied: false };
         radio
     }
 
@@ -274,14 +296,10 @@ mod tests {
         radio.next_attempt_us = REPLY_TIMEOUT_US;
 
         radio.receive_at(REPLY_TIMEOUT_US - 1, &mut []);
-        assert!(
-            radio.status & RADIO_READY != 0
-                && registers(&radio).reads == 1
-                && !radio.take_interrupted()
-        );
+        assert!(radio.is_ready() && registers(&radio).reads == 1 && !radio.take_interrupted());
 
         assert_eq!(radio.receive_at(REPLY_TIMEOUT_US, &mut []), None);
-        assert_eq!(radio.status & RADIO_READY, 0);
+        assert!(!radio.is_ready());
         assert_eq!(
             registers(&radio).writes,
             0,
@@ -295,10 +313,7 @@ mod tests {
 
         clock.0.set(REPLY_TIMEOUT_US + 7);
         radio.receive_at(REPLY_TIMEOUT_US, &mut []);
-        assert_eq!(
-            (radio.status & RADIO_READY, registers(&radio).writes),
-            (0, 1)
-        );
+        assert_eq!((radio.is_ready(), registers(&radio).writes), (false, 1));
         assert_eq!(
             radio.next_attempt_us,
             clock.0.get() + INIT_RETRY_US,
@@ -317,10 +332,7 @@ mod tests {
         radio.channel = 49;
         radio.address = [1, 2, 3, 4];
         radio.receive_at(radio.next_attempt_us, &mut []);
-        assert!(
-            radio.status & RADIO_READY != 0,
-            "retry did not restore the radio"
-        );
+        assert!(radio.is_ready(), "retry did not restore the radio");
         assert!(!radio.take_interrupted());
         let written = &registers(&radio).written;
         assert_eq!(written[usize::from(RF_CHANNEL_CFG)], 49);
@@ -344,7 +356,7 @@ mod tests {
         radio.send([0; 4], &[]).unwrap();
         let deadline = radio.next_attempt_us;
         assert_eq!(deadline, clock.0.get() + REPLY_TIMEOUT_US);
-        assert_ne!(radio.status & REPLY_SENT, 0);
+        assert_eq!(radio.state, State::Ready { replied: true });
 
         clock.0.set(5_000);
         radio.driver.registers_mut().fail_writes = true;
@@ -372,7 +384,7 @@ mod tests {
         };
         let radio =
             Pan211xRadio::new(FakeRegisters::default(), clock.clone(), &provisioning).unwrap();
-        assert_ne!(radio.status & RADIO_READY, 0);
+        assert!(radio.is_ready());
         assert_eq!(radio.next_attempt_us, clock.0.get() + REPLY_TIMEOUT_US);
         assert_eq!(registers(&radio).written[usize::from(RF_CHANNEL_CFG)], 37);
     }

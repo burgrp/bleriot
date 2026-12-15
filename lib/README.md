@@ -80,10 +80,10 @@ With the `rtt` feature, the transport reports only lost contact after a
 successful transmission and the first error in each series of initialization
 failures.
 
-The [PAN211x driver](../drivers/pan211x) is a Rust port of the TinyGo driver
-`pan211x/v1.0.2`. Golden tests check that its register traffic is the same as
-the traffic of the Go driver. The driver also returns an RX restoration error
-after a successful transmission.
+The [PAN211x driver](../drivers/pan211x) keeps the register traffic of the
+TinyGo driver `pan211x/v1.0.2`, which the deployed TinyGo nodes use. A golden
+test compares the traffic with a trace recorded from that driver. The driver
+also returns an RX restoration error after a successful transmission.
 
 ---
 
@@ -287,15 +287,15 @@ without an additional pause. Registry-originated SETs share the same
 transaction queue; this scheduling policy changes neither the RF protocol nor
 node firmware.
 
-Each Registry provider starts with `nil`. A successful `GET` is converted and
-published; protocol `NULL` bypasses conversion and publishes `nil`. A decode
-error also publishes `nil`, but the response still counts as node activity.
+Each Registry provider starts with `null`. A successful `GET` is converted and
+published; protocol `NULL` bypasses conversion and publishes `null`. A decode
+error also publishes `null`, but the response still counts as node activity.
 Failed GETs retain the register's last publication until node-level liveness
 declares the node unavailable.
 
 Liveness uses consecutive wholly unsuccessful node sweeps. The default
 threshold is three. Any successful `GET`, or an acknowledged `SET`, resets the
-node's failure count. On reaching the threshold, the bridge publishes `nil` for
+node's failure count. On reaching the threshold, the bridge publishes `null` for
 all registers once. Later successes clear the offline state, and successful
 GETs republish current values.
 

@@ -281,15 +281,11 @@ impl Reconnecting {
             let open = self.open.clone();
             let opened = tokio::task::spawn_blocking(move || open())
                 .await
-                .unwrap_or_else(|err| {
-                    Err(BoxError::from(format!("radio: open task failed: {err}")))
-                });
+                .unwrap_or_else(|err| Err(BoxError::from(format!("open task failed: {err}"))));
             let opened = opened.and_then(|dongle| {
                 if dongle.reply_guard() > self.guard {
                     let _ = dongle.close();
-                    Err(BoxError::from(
-                        "radio: dongle exceeds configured reply guard",
-                    ))
+                    Err(BoxError::from("dongle exceeds configured reply guard"))
                 } else {
                     Ok(dongle)
                 }

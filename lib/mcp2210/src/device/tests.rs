@@ -12,7 +12,7 @@ use crate::protocol::{
 
 type Report = [u8; REPORT_LEN];
 
-// --- Raw report I/O double (Go's scriptedHID) ---
+// --- Raw report I/O double ---
 
 /// One scripted write or read: the result, and for reads the bytes copied out.
 struct Step {
@@ -45,8 +45,6 @@ struct Script {
     writes: Vec<Vec<u8>>,
     write_steps: VecDeque<Step>,
     read_steps: VecDeque<Step>,
-    close_calls: usize,
-    close_err: Option<io::Error>,
 }
 
 /// Plays back scripted results; once a script runs out, writes succeed and
@@ -91,15 +89,9 @@ impl HidTransport for ScriptedHid {
         buf[..n].copy_from_slice(&step.buf[..n]);
         step.result
     }
-
-    fn close(self: Box<Self>) -> io::Result<()> {
-        let mut script = self.script();
-        script.close_calls += 1;
-        script.close_err.take().map_or(Ok(()), Err)
-    }
 }
 
-/// Accepts every write and never has a response ready (Go's silentHID).
+/// Accepts every write and never has a response ready.
 struct SilentHid;
 
 impl HidTransport for SilentHid {
@@ -112,7 +104,7 @@ impl HidTransport for SilentHid {
     }
 }
 
-// --- Command-level double (Go's commandHook) ---
+// --- Command-level double ---
 
 type Requests = Arc<Mutex<Vec<Report>>>;
 
@@ -178,10 +170,10 @@ fn injected(msg: &'static str) -> io::Error {
     io::Error::other(msg)
 }
 
-/// Reports whether `err` wraps the injected error `msg` (Go's errors.Is).
+/// Reports whether `err` wraps the injected error `msg`.
 fn wraps(err: &Error, msg: &str) -> bool {
     match err {
-        Error::WriteReport(e) | Error::ReadReport(e) | Error::Io(e) => e.to_string() == msg,
+        Error::WriteReport(e) | Error::ReadReport(e) => e.to_string() == msg,
         _ => false,
     }
 }
@@ -311,7 +303,7 @@ fn command_times_out_on_would_block() {
     ];
     for (name, hid) in cases {
         let mut d = Device::from_transport(hid);
-        // Go uses 1 ns; zero makes the already-expired deadline deterministic.
+        // Zero makes the already-expired deadline deterministic.
         d.command_timeout = Duration::ZERO;
         let result = d.command(&spi_request(0));
         assert!(
@@ -346,43 +338,15 @@ fn command_times_out_when_device_stops_responding() {
     assert!(start.elapsed() >= Duration::from_millis(2));
 }
 
-// --- close ---
+// --- drop ---
 
 #[test]
-fn close() {
-    let mut d = Device::from_transport(SilentHid);
-    d.hid = None;
-    d.close().expect("close without a handle");
-
+fn drop_releases_transport() {
     let hid = ScriptedHid::default();
-    hid.script().close_err = Some(injected("close failed"));
-    d.hid = Some(Box::new(hid.clone()));
-    let err = d.close().unwrap_err();
-    assert!(wraps(&err, "close failed"), "{err}");
-    d.close().expect("second close");
-    drop(d);
-    assert_eq!(hid.script().close_calls, 1);
-}
-
-#[test]
-fn drop_closes_once() {
-    let hid = ScriptedHid::default();
-    drop(Device::from_transport(hid.clone()));
-    assert_eq!(hid.script().close_calls, 1);
-}
-
-#[test]
-fn closed_device_rejects_commands() {
-    let mut d = Device::from_transport(ScriptedHid::default());
-    d.close().expect("close");
-    assert!(matches!(d.transfer(&[1]), Err(Error::Closed)));
-    assert!(matches!(d.set_gpio(1, true), Err(Error::Closed)));
-    assert!(matches!(
-        d.configure(DEFAULT_SPI_CONFIG, &[]),
-        Err(Error::Closed)
-    ));
-    // Argument checks still come first.
-    assert!(matches!(d.set_gpio(9, true), Err(Error::InvalidPin(9))));
+    let device = Device::from_transport(hid.clone());
+    assert_eq!(Arc::strong_count(&hid.0), 2);
+    drop(device);
+    assert_eq!(Arc::strong_count(&hid.0), 1);
 }
 
 #[test]
@@ -704,7 +668,6 @@ fn hidraw_transport_round_trip() {
     );
     assert_eq!(received[0][1..], build_spi_settings(DEFAULT_SPI_CONFIG, 3));
     assert_eq!(received[1][1..], build_spi_transfer(&[1, 2, 3]));
-    d.close().expect("close");
 }
 
 #[test]
@@ -735,5 +698,4 @@ fn open_dev_path_without_mcp2210_fails_on_first_command() {
     let mut d = Device::open("/dev/null").expect("open /dev/null");
     let result = d.set_gpio(1, true);
     assert!(matches!(result, Err(Error::ShortResponse(0))), "{result:?}");
-    d.close().expect("close");
 }

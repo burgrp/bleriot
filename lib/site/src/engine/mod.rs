@@ -16,9 +16,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use bleriot_shared::protocol::{
-    self, Codec, FLAG_NULL, Packet, TYPE_ACK, TYPE_GET, TYPE_SET, TYPE_VALUE,
-};
+use bleriot_shared::protocol::{self, Codec, Flags, Packet, PacketType};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -88,22 +86,22 @@ pub struct Update {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Every attempt expired without a matching response.
-    #[error("engine: transaction timed out")]
+    #[error("transaction timed out")]
     Timeout,
     /// No node is registered for the address.
-    #[error("engine: unknown node address")]
+    #[error("unknown node address")]
     UnknownNode,
     /// The node's channel has no radio.
-    #[error("engine: no radio for node channel")]
+    #[error("no radio for node channel")]
     NoRadio,
     /// A radio's reply guard plus headroom exceeds the reply timeout.
-    #[error("engine: radio reply guard too large for timeout: {0}")]
+    #[error("radio reply guard too large for timeout: {0}")]
     GuardTooLarge(String),
     /// A send failed; it is not retried.
-    #[error("engine: send: {0}")]
+    #[error("send failed: {0}")]
     Send(BoxError),
     /// The caller canceled the transaction.
-    #[error("context canceled")]
+    #[error("transaction canceled")]
     Canceled,
 }
 
@@ -226,8 +224,7 @@ impl Engine {
         addr: [u8; ADDR_LEN],
         reg: u16,
     ) -> Result<Update, Error> {
-        self.run(cancel, TransactionOperation::Get, addr, TYPE_GET, 0, reg, 0)
-            .await
+        self.run(cancel, Request::get(addr, reg)).await
     }
 
     /// Requests a register assignment and returns after the node acknowledges
@@ -239,17 +236,9 @@ impl Engine {
         reg: u16,
         value: i32,
     ) -> Result<(), Error> {
-        self.run(
-            cancel,
-            TransactionOperation::Set,
-            addr,
-            TYPE_SET,
-            0,
-            reg,
-            value,
-        )
-        .await
-        .map(|_| ())
+        self.run(cancel, Request::set(addr, reg, false, value))
+            .await
+            .map(|_| ())
     }
 
     /// Requests a register clear and returns after the node acknowledges receipt.
@@ -259,17 +248,9 @@ impl Engine {
         addr: [u8; ADDR_LEN],
         reg: u16,
     ) -> Result<(), Error> {
-        self.run(
-            cancel,
-            TransactionOperation::Set,
-            addr,
-            TYPE_SET,
-            FLAG_NULL,
-            reg,
-            0,
-        )
-        .await
-        .map(|_| ())
+        self.run(cancel, Request::set(addr, reg, true, 0))
+            .await
+            .map(|_| ())
     }
 
     /// Returns a snapshot of a node's diagnostics; an unknown address yields zeros.
@@ -283,25 +264,11 @@ impl Engine {
     // A transaction runs in its own task. Cancellation, including dropping the
     // returned future, stops it before the first send; after a send it still
     // drains before the channel is released.
-    #[allow(clippy::too_many_arguments)]
-    async fn run(
-        &self,
-        cancel: &CancellationToken,
-        operation: TransactionOperation,
-        addr: [u8; ADDR_LEN],
-        typ: u8,
-        flags: u8,
-        reg: u16,
-        value: i32,
-    ) -> Result<Update, Error> {
+    async fn run(&self, cancel: &CancellationToken, request: Request) -> Result<Update, Error> {
         let token = cancel.child_token();
         let drop_guard = token.clone().drop_guard();
         let inner = self.inner.clone();
-        let task = tokio::spawn(async move {
-            inner
-                .transact(&token, operation, addr, typ, flags, reg, value)
-                .await
-        });
+        let task = tokio::spawn(async move { inner.transact(&token, request).await });
         let result = match task.await {
             Ok(result) => result,
             Err(err) => std::panic::resume_unwind(err.into_panic()),
@@ -311,18 +278,67 @@ impl Engine {
     }
 }
 
+/// One GET or SET transaction.
+#[derive(Clone, Copy, Debug)]
+struct Request {
+    addr: [u8; ADDR_LEN],
+    kind: PacketType,
+    null: bool,
+    reg: u16,
+    value: i32,
+}
+
+impl Request {
+    fn get(addr: [u8; ADDR_LEN], reg: u16) -> Request {
+        Request {
+            addr,
+            kind: PacketType::Get,
+            null: false,
+            reg,
+            value: 0,
+        }
+    }
+
+    fn set(addr: [u8; ADDR_LEN], reg: u16, null: bool, value: i32) -> Request {
+        Request {
+            addr,
+            kind: PacketType::Set,
+            null,
+            reg,
+            value,
+        }
+    }
+
+    fn operation(&self) -> TransactionOperation {
+        match self.kind {
+            PacketType::Set => TransactionOperation::Set,
+            _ => TransactionOperation::Get,
+        }
+    }
+
+    /// The response type that completes the transaction.
+    fn response_kind(&self) -> PacketType {
+        match self.kind {
+            PacketType::Set => PacketType::Ack,
+            _ => PacketType::Value,
+        }
+    }
+}
+
 impl Inner {
-    #[allow(clippy::too_many_arguments)]
     async fn transact(
         &self,
         cancel: &CancellationToken,
-        operation: TransactionOperation,
-        addr: [u8; ADDR_LEN],
-        typ: u8,
-        flags: u8,
-        reg: u16,
-        value: i32,
+        request: Request,
     ) -> Result<Update, Error> {
+        let Request {
+            addr,
+            kind,
+            null,
+            reg,
+            value,
+        } = request;
+        let operation = request.operation();
         let started = Instant::now();
         let (node, channel, metrics) = {
             let state = self.state.lock().unwrap();
@@ -354,11 +370,7 @@ impl Inner {
         }
 
         let radio = channel.radio();
-        let want = if typ == TYPE_SET {
-            TYPE_ACK
-        } else {
-            TYPE_VALUE
-        };
+        let want = request.response_kind();
         let transaction = metrics.transaction(operation);
         let mut sent = false;
         let mut drain_guard = Duration::ZERO;
@@ -375,10 +387,13 @@ impl Inner {
                 &transaction.attempt_retry
             });
             let guard = radio.reply_guard();
-            let attempt_flags = protocol::flags_with_guard(flags, guard_millis(guard));
+            let attempt_flags = Flags {
+                null,
+                guard_millis: guard_millis(guard),
+            };
             let wire = node.codec.encode(&Packet {
                 src: self.hub_addr,
-                typ,
+                kind,
                 flags: attempt_flags,
                 reg,
                 value,
@@ -389,8 +404,7 @@ impl Inner {
                     self.timeout
                 )))
             } else {
-                let encoded =
-                    Duration::from_millis(u64::from(protocol::guard_millis(attempt_flags)));
+                let encoded = Duration::from_millis(u64::from(attempt_flags.guard_millis));
                 radio.send(addr, &wire, encoded).await.map_err(Error::Send)
             };
             if let Err(err) = result {
@@ -447,7 +461,7 @@ impl Inner {
         radio: &dyn Radio,
         addr: [u8; ADDR_LEN],
         reg: u16,
-        want: u8,
+        want: PacketType,
     ) -> Result<Option<Update>, Error> {
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
@@ -459,7 +473,7 @@ impl Inner {
                     let Some(packet) = packet else {
                         return Ok(None);
                     };
-                    if let (update, true) = self.inspect_packet(&packet, Some((addr, reg, want))) {
+                    if let Some(update) = self.inspect_packet(&packet, Some((addr, reg, want))) {
                         return Ok(Some(update));
                     }
                 }
@@ -488,14 +502,14 @@ impl Inner {
         }
     }
 
-    // Authenticates and accounts for a response. It matches only the expected
-    // source, register, and type while the channel owner waits; every other
-    // valid response is an orphan.
+    // Authenticates and accounts for a response. It returns the update only for
+    // the expected source, register, and type while the channel owner waits;
+    // every other valid response is an orphan.
     fn inspect_packet(
         &self,
         packet: &Wire,
-        expected: Option<([u8; ADDR_LEN], u16, u8)>,
-    ) -> (Update, bool) {
+        expected: Option<([u8; ADDR_LEN], u16, PacketType)>,
+    ) -> Option<Update> {
         let mut source = [0u8; ADDR_LEN];
         source.copy_from_slice(&packet[..ADDR_LEN]);
         let (node, metrics) = {
@@ -505,7 +519,7 @@ impl Inner {
                 state.metrics.get(&source).cloned(),
             ) {
                 (Some(node), Some(metrics)) => (node, metrics),
-                _ => return (Update::default(), false),
+                _ => return None,
             }
         };
         let now = unix_now();
@@ -513,11 +527,11 @@ impl Inner {
         metrics.packet.last_received.store(now, Ordering::Relaxed);
         let Ok(decoded) = node.codec.decode(packet) else {
             inc(&metrics.packet.rx_invalid_decode);
-            return (Update::default(), false);
+            return None;
         };
-        if decoded.typ != TYPE_VALUE && decoded.typ != TYPE_ACK {
+        if !matches!(decoded.kind, PacketType::Value | PacketType::Ack) {
             inc(&metrics.packet.rx_invalid_type);
-            return (Update::default(), false);
+            return None;
         }
         if node.node.by_id(decoded.reg).is_none() {
             inc(&metrics.packet.rx_unknown_register);
@@ -525,11 +539,11 @@ impl Inner {
         inc(&metrics.packet.rx_valid);
         metrics.packet.last_valid.store(now, Ordering::Relaxed);
 
-        let matched = expected.is_some_and(|(addr, reg, typ)| {
-            source == addr && decoded.reg == reg && decoded.typ == typ
+        let matched = expected.is_some_and(|(addr, reg, kind)| {
+            source == addr && decoded.reg == reg && decoded.kind == kind
         });
-        let null = decoded.flags & FLAG_NULL != 0;
-        if decoded.typ == TYPE_VALUE {
+        let null = decoded.flags.null;
+        if decoded.kind == PacketType::Value {
             if null {
                 inc(&metrics.packet.rx_null_value);
             }
@@ -545,13 +559,10 @@ impl Inner {
                 &metrics.packet.rx_orphan_ack
             });
         }
-        (
-            Update {
-                value: decoded.value,
-                null,
-            },
-            matched,
-        )
+        matched.then_some(Update {
+            value: decoded.value,
+            null,
+        })
     }
 }
 

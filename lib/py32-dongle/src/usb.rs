@@ -69,15 +69,12 @@ impl UsbTransport {
         if length == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "dongle: frame buffer too small",
+                "frame buffer too small",
             ));
         }
         let file = self.file.read().unwrap();
         let Some(file) = file.as_ref() else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "py32dongle: device closed",
-            ));
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "dongle closed"));
         };
         let mut request = BulkTransfer {
             endpoint: u32::from(endpoint),
@@ -159,14 +156,14 @@ pub(crate) fn open(selector: &str) -> Result<UsbTransport, Error> {
             .read(true)
             .write(true)
             .open(&device.path)
-            .map_err(|err| Error::Usb(format!("open {}: {err}", device.path)))?;
+            .map_err(|err| Error::Usb(format!("failed to open {}: {err}", device.path)))?;
         let mut interface = u32::from(USB_INTERFACE);
         ioctl(
             file.as_raw_fd(),
             USBDEVFS_CLAIMINTERFACE,
             (&raw mut interface).cast(),
         )
-        .map_err(|err| Error::Usb(format!("claim interface: {err}")))?;
+        .map_err(|err| Error::Usb(format!("failed to claim interface: {err}")))?;
         return Ok(UsbTransport::new(file));
     }
     Err(Error::SelectorNotFound(selector.to_string()))
@@ -182,7 +179,10 @@ fn read_string(dir: &Path, name: &str) -> Result<Read<String>, Error> {
     match fs::read_to_string(&path) {
         Ok(text) => Ok(Read::Found(text.trim().to_string())),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Read::Missing),
-        Err(err) => Err(Error::Usb(format!("read {}: {err}", path.display()))),
+        Err(err) => Err(Error::Usb(format!(
+            "failed to read {}: {err}",
+            path.display()
+        ))),
     }
 }
 
@@ -192,7 +192,12 @@ fn read_number(dir: &Path, name: &str, radix: u32) -> Result<Read<u16>, Error> {
     };
     u16::from_str_radix(&text, radix)
         .map(Read::Found)
-        .map_err(|err| Error::Usb(format!("parse {}: {err}", dir.join(name).display())))
+        .map_err(|err| {
+            Error::Usb(format!(
+                "failed to parse {}: {err}",
+                dir.join(name).display()
+            ))
+        })
 }
 
 macro_rules! found_or_skip {
@@ -211,12 +216,16 @@ fn enumerate(base: &Path, dev_base: &str) -> Result<Vec<UsbDevice>, Error> {
     let entries = match fs::read_dir(base) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(Error::Usb(format!("enumerate USB: {err}"))),
+        Err(err) => {
+            return Err(Error::Usb(format!(
+                "failed to enumerate USB devices: {err}"
+            )));
+        }
     };
     let mut names: Vec<String> = entries
         .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
         .collect::<Result<_, _>>()
-        .map_err(|err| Error::Usb(format!("enumerate USB: {err}")))?;
+        .map_err(|err| Error::Usb(format!("failed to enumerate USB devices: {err}")))?;
     names.sort();
     let mut devices = Vec::new();
     for name in names {
@@ -233,7 +242,7 @@ fn enumerate(base: &Path, dev_base: &str) -> Result<Vec<UsbDevice>, Error> {
         let descriptors = match fs::read(dir.join("descriptors")) {
             Ok(descriptors) => descriptors,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(Error::Usb(format!("read descriptors: {err}"))),
+            Err(err) => return Err(Error::Usb(format!("failed to read descriptors: {err}"))),
         };
         let serial = match read_string(&dir, "serial")? {
             Read::Found(serial) => serial,

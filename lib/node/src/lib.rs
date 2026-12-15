@@ -37,9 +37,7 @@ use core::task::{Context, Poll};
 use core::time::Duration;
 
 pub use bleriot_shared::config::{ADDR_LEN, KEY_LEN, MAX_RF_CHANNEL, SpreadFactor};
-use bleriot_shared::protocol::{
-    self, Codec, FLAG_NULL, PACKET_LEN, Packet, TYPE_ACK, TYPE_GET, TYPE_SET, TYPE_VALUE,
-};
+use bleriot_shared::protocol::{Codec, Flags, PACKET_LEN, Packet, PacketType};
 
 /// How long a node stays online after a valid packet when
 /// [`Provisioning::online_timeout`] is zero.
@@ -195,30 +193,29 @@ impl<R: Radio, D: Device, C: Clock> Node<R, D, C> {
             return false;
         };
         self.received_at(self.clock.now());
-        match request.typ {
-            TYPE_GET => {
+        match request.kind {
+            PacketType::Get => {
                 let current = self.device.read(request.reg);
                 self.wait_guard(request.flags).await;
                 // GUARD comes from the request; NULL comes only from the device.
-                let (value, null) = match current {
-                    Some(value) => (value, 0),
-                    None => (0, FLAG_NULL),
+                let flags = Flags {
+                    null: current.is_none(),
+                    ..request.flags
                 };
-                let flags = protocol::guard_flags(request.flags) | null;
-                self.send(request.src, TYPE_VALUE, flags, request.reg, value);
+                let value = current.unwrap_or(0);
+                self.send(request.src, PacketType::Value, flags, request.reg, value);
             }
-            TYPE_SET => {
+            PacketType::Set => {
                 self.wait_guard(request.flags).await;
                 // ACK confirms receipt before the device handles the request,
                 // which may start an asynchronous action. A later GET observes it.
-                let null = request.flags & FLAG_NULL;
-                let flags = protocol::guard_flags(request.flags) | null;
-                self.send(request.src, TYPE_ACK, flags, request.reg, 0);
-                let value = if null != 0 { None } else { Some(request.value) };
+                // ACK echoes the flags of the request.
+                self.send(request.src, PacketType::Ack, request.flags, request.reg, 0);
+                let value = (!request.flags.null).then_some(request.value);
                 self.device.write(request.reg, value);
             }
             // VALUE and ACK go only from node to hub; consuming one sends nothing.
-            _ => {}
+            PacketType::Value | PacketType::Ack | PacketType::Unknown(_) => {}
         }
         true
     }
@@ -271,21 +268,20 @@ impl<R: Radio, D: Device, C: Clock> Node<R, D, C> {
 
     // The guard gives the hub's half-duplex radio time to switch from transmit to
     // receive. A response echoes it as metadata and never waits a second time.
-    async fn wait_guard(&mut self, flags: u8) {
-        let guard = protocol::guard_millis(flags);
-        if guard != 0 {
+    async fn wait_guard(&mut self, flags: Flags) {
+        if flags.guard_millis != 0 {
             self.clock
-                .sleep(Duration::from_millis(u64::from(guard)))
+                .sleep(Duration::from_millis(u64::from(flags.guard_millis)))
                 .await;
         }
     }
 
     // Sends the single response of a transaction. There are no unsolicited
     // packets and no response cache.
-    fn send(&mut self, dst: [u8; ADDR_LEN], typ: u8, flags: u8, reg: u16, value: i32) {
+    fn send(&mut self, dst: [u8; ADDR_LEN], kind: PacketType, flags: Flags, reg: u16, value: i32) {
         let packet = Packet {
             src: self.address,
-            typ,
+            kind,
             flags,
             reg,
             value,
@@ -458,11 +454,11 @@ mod tests {
         )
     }
 
-    fn request(typ: u8, flags: u8, reg: u16, value: i32) -> Vec<u8> {
+    fn request(kind: PacketType, flags: Flags, reg: u16, value: i32) -> Vec<u8> {
         Codec::new(TEST_KEY)
             .encode(&Packet {
                 src: HUB,
-                typ,
+                kind,
                 flags,
                 reg,
                 value,
@@ -516,40 +512,75 @@ mod tests {
             ..FakeDevice::default()
         };
         let (mut node, clock) = new_node(device, Duration::ZERO);
-        let request_flags = protocol::flags_with_guard(FLAG_NULL, 1);
-        node.radio.rx.push(request(TYPE_GET, request_flags, 1, 0));
+        let request_flags = Flags {
+            null: true,
+            guard_millis: 1,
+        };
+        node.radio
+            .rx
+            .push(request(PacketType::Get, request_flags, 1, 0));
         assert!(block_on(node.poll()), "poll did not consume the request");
         assert_eq!(sent_count(&node), 1);
         let (dst, reply) = response(&node, 0);
         assert_eq!((reply.src, dst), (NODE_SELF, HUB));
-        assert_eq!((reply.typ, reply.reg, reply.value), (TYPE_VALUE, 1, 42));
-        assert_eq!(reply.flags, protocol::guard_flags(request_flags));
+        assert_eq!(
+            (reply.kind, reply.reg, reply.value),
+            (PacketType::Value, 1, 42)
+        );
+        assert_eq!(
+            reply.flags,
+            Flags {
+                null: false,
+                guard_millis: 1
+            }
+        );
         assert_eq!(*clock.sleeps.borrow(), vec![Duration::from_millis(1)]);
     }
 
     #[test]
     fn get_null_returns_null_and_zero_value() {
         let (mut node, _) = new_node(FakeDevice::default(), Duration::ZERO);
-        let request_flags = protocol::flags_with_guard(0, 1);
-        node.radio.rx.push(request(TYPE_GET, request_flags, 1, 0));
+        let request_flags = Flags {
+            null: false,
+            guard_millis: 1,
+        };
+        node.radio
+            .rx
+            .push(request(PacketType::Get, request_flags, 1, 0));
         block_on(node.poll());
         let (_, reply) = response(&node, 0);
-        assert_eq!((reply.typ, reply.reg, reply.value), (TYPE_VALUE, 1, 0));
+        assert_eq!(
+            (reply.kind, reply.reg, reply.value),
+            (PacketType::Value, 1, 0)
+        );
         assert_eq!(
             reply.flags,
-            protocol::guard_flags(request_flags) | FLAG_NULL
+            Flags {
+                null: true,
+                guard_millis: 1
+            }
         );
     }
 
     #[test]
     fn unknown_tag_returns_null() {
         let (mut node, clock) = new_node(FakeDevice::default(), Duration::ZERO);
-        node.radio.rx.push(request(TYPE_GET, 0, 7, 0));
+        node.radio
+            .rx
+            .push(request(PacketType::Get, Flags::default(), 7, 0));
         block_on(node.poll());
         let (_, reply) = response(&node, 0);
         assert_eq!(
-            (reply.typ, reply.flags, reply.reg, reply.value),
-            (TYPE_VALUE, FLAG_NULL, 7, 0)
+            (reply.kind, reply.flags, reply.reg, reply.value),
+            (
+                PacketType::Value,
+                Flags {
+                    null: true,
+                    guard_millis: 0
+                },
+                7,
+                0
+            )
         );
         assert!(
             clock.sleeps.borrow().is_empty(),
@@ -560,23 +591,28 @@ mod tests {
     #[test]
     fn set_acks_before_write_and_echoes_flags() {
         let (mut node, _) = new_node(FakeDevice::default(), Duration::ZERO);
-        let request_flags = protocol::flags_with_guard(FLAG_NULL, 1);
-        node.radio.rx.push(request(TYPE_SET, request_flags, 1, 123));
+        let request_flags = Flags {
+            null: true,
+            guard_millis: 1,
+        };
+        node.radio
+            .rx
+            .push(request(PacketType::Set, request_flags, 1, 123));
         block_on(node.poll());
         assert_eq!(*node.device.events.borrow(), vec!["send", "write"]);
         assert_eq!(node.device.writes, vec![(1, None)]);
         let (dst, ack) = response(&node, 0);
         assert_eq!((ack.src, dst), (NODE_SELF, HUB));
         assert_eq!(
-            (ack.typ, ack.flags, ack.reg, ack.value),
-            (TYPE_ACK, request_flags, 1, 0)
+            (ack.kind, ack.flags, ack.reg, ack.value),
+            (PacketType::Ack, request_flags, 1, 0)
         );
     }
 
     #[test]
     fn duplicate_set_repeats_idempotent_assignment() {
         let (mut node, _) = new_node(FakeDevice::default(), Duration::ZERO);
-        let set = request(TYPE_SET, 0, 1, 77);
+        let set = request(PacketType::Set, Flags::default(), 1, 77);
         node.radio.rx.push(set.clone());
         node.radio.rx.push(set);
         block_on(node.poll());
@@ -590,7 +626,9 @@ mod tests {
     fn set_writes_after_ack_send_failure() {
         let (mut node, _) = new_node(FakeDevice::default(), Duration::ZERO);
         node.radio.fail_send = true;
-        node.radio.rx.push(request(TYPE_SET, 0, 1, 456));
+        node.radio
+            .rx
+            .push(request(PacketType::Set, Flags::default(), 1, 456));
         assert!(block_on(node.poll()));
         assert_eq!(*node.device.events.borrow(), vec!["send", "write"]);
         assert_eq!(node.device.writes, vec![(1, Some(456))]);
@@ -599,9 +637,15 @@ mod tests {
     #[test]
     fn node_to_hub_and_unknown_packet_types_are_silent() {
         let (mut node, _) = new_node(FakeDevice::default(), Duration::ZERO);
-        node.radio.rx.push(request(TYPE_VALUE, 0, 1, 10));
-        node.radio.rx.push(request(TYPE_ACK, 0, 1, 0));
-        node.radio.rx.push(request(0xFE, 0, 1, 10));
+        node.radio
+            .rx
+            .push(request(PacketType::Value, Flags::default(), 1, 10));
+        node.radio
+            .rx
+            .push(request(PacketType::Ack, Flags::default(), 1, 0));
+        node.radio
+            .rx
+            .push(request(PacketType::Unknown(0xFE), Flags::default(), 1, 10));
         for _ in 0..3 {
             assert!(block_on(node.poll()), "poll did not consume the packet");
         }
@@ -612,8 +656,8 @@ mod tests {
     #[test]
     fn unsupported_packet_version_is_silent() {
         let (mut node, _) = new_node(FakeDevice::default(), Duration::ZERO);
-        let mut packet = request(TYPE_GET, 0, 1, 0);
-        packet[4] = protocol::PACKET_VERSION + 1;
+        let mut packet = request(PacketType::Get, Flags::default(), 1, 0);
+        packet[4] = bleriot_shared::protocol::PACKET_VERSION + 1;
         node.radio.rx.push(packet);
         assert!(!block_on(node.poll()));
         assert_eq!(sent_count(&node), 0);
@@ -756,12 +800,16 @@ mod tests {
                 changed: true
             }
         );
-        node.radio.rx.push(request(TYPE_GET, 0, 1, 0));
+        node.radio
+            .rx
+            .push(request(PacketType::Get, Flags::default(), 1, 0));
         let status = block_on(node.poll_with_status());
         assert!(status.online && status.changed);
 
         let (mut node, _) = new_node(FakeDevice::default(), Duration::ZERO);
-        node.radio.rx.push(request(TYPE_ACK, 0, 1, 0));
+        node.radio
+            .rx
+            .push(request(PacketType::Ack, Flags::default(), 1, 0));
         let status = block_on(node.poll_with_status());
         assert!(
             status.online && status.changed,
@@ -770,14 +818,16 @@ mod tests {
         assert_eq!(sent_count(&node), 0);
 
         let (mut node, _) = new_node(FakeDevice::default(), Duration::ZERO);
-        node.radio.rx.push(request(TYPE_GET, 0, 1, 0));
+        node.radio
+            .rx
+            .push(request(PacketType::Get, Flags::default(), 1, 0));
         assert!(block_on(node.poll()));
         let deadline = node.online_until;
         let status = block_on(node.poll_with_status());
         assert!(status.online && status.changed);
 
-        let mut unsupported = request(TYPE_GET, 0, 1, 0);
-        unsupported[4] = protocol::PACKET_VERSION + 1;
+        let mut unsupported = request(PacketType::Get, Flags::default(), 1, 0);
+        unsupported[4] = bleriot_shared::protocol::PACKET_VERSION + 1;
         for packet in [vec![0; PACKET_LEN - 1], unsupported] {
             node.radio.rx.push(packet);
             assert!(!block_on(node.poll()), "invalid packet reported as handled");
@@ -801,9 +851,15 @@ mod tests {
         };
         let (mut node, clock) = new_node(device, Duration::ZERO);
         clock.set(Duration::from_secs(5));
-        node.radio
-            .rx
-            .push(request(TYPE_GET, protocol::flags_with_guard(0, 20), 1, 0));
+        node.radio.rx.push(request(
+            PacketType::Get,
+            Flags {
+                null: false,
+                guard_millis: 20,
+            },
+            1,
+            0,
+        ));
         block_on(node.poll());
         assert_eq!(
             clock.now(),

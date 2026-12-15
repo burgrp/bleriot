@@ -12,46 +12,81 @@ pub const PACKET_LEN: usize = 13;
 /// Current plaintext packet format version.
 pub const PACKET_VERSION: u8 = 0x01;
 
-/// Hub to node: read the current register value.
-pub const TYPE_GET: u8 = 0x00;
-/// Node to hub: current value in reply to GET.
-pub const TYPE_VALUE: u8 = 0x01;
-/// Hub to node: idempotent absolute register assignment.
-pub const TYPE_SET: u8 = 0x02;
-/// Node to hub: SET request received; no value.
-pub const TYPE_ACK: u8 = 0x03;
+/// Packet TYPE (protocol §6.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PacketType {
+    /// Hub to node: read the current register value.
+    #[default]
+    Get,
+    /// Node to hub: current value in reply to GET.
+    Value,
+    /// Hub to node: idempotent absolute register assignment.
+    Set,
+    /// Node to hub: SET request received; no value.
+    Ack,
+    /// Any other TYPE byte. A packet decrypted with the wrong key, for
+    /// example, has one.
+    Unknown(u8),
+}
 
-/// FLAGS bit 0: VALUE is absent, or SET is a clear assignment.
-pub const FLAG_NULL: u8 = 0x01;
+impl From<u8> for PacketType {
+    fn from(byte: u8) -> PacketType {
+        match byte {
+            0x00 => PacketType::Get,
+            0x01 => PacketType::Value,
+            0x02 => PacketType::Set,
+            0x03 => PacketType::Ack,
+            other => PacketType::Unknown(other),
+        }
+    }
+}
 
-// FLAGS bits 1–7 carry GUARD: the number of milliseconds a node waits after it
-// receives a request and before it transmits its reply. The hub sets GUARD on
-// every GET and SET; VALUE and ACK echo those bits as pacing metadata only.
+impl From<PacketType> for u8 {
+    fn from(kind: PacketType) -> u8 {
+        match kind {
+            PacketType::Get => 0x00,
+            PacketType::Value => 0x01,
+            PacketType::Set => 0x02,
+            PacketType::Ack => 0x03,
+            PacketType::Unknown(byte) => byte,
+        }
+    }
+}
+
+// FLAGS bit 0 is NULL; bits 1–7 carry GUARD.
+const FLAG_NULL: u8 = 0x01;
 const GUARD_SHIFT: u8 = 1;
 const GUARD_MASK: u8 = 0x7F;
 
 /// Largest reply turnaround guard that FLAGS can encode, in milliseconds.
 pub const MAX_GUARD_MILLIS: u8 = GUARD_MASK;
 
-/// Returns only the encoded GUARD field of `flags`, with NULL cleared.
-pub const fn guard_flags(flags: u8) -> u8 {
-    flags & (GUARD_MASK << GUARD_SHIFT)
+/// Packet FLAGS (protocol §6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags {
+    /// VALUE is absent, or SET is a clear assignment.
+    pub null: bool,
+    /// GUARD: the milliseconds a node waits after it receives a request and
+    /// before it transmits its reply. The hub sets it on every GET and SET;
+    /// VALUE and ACK echo it as pacing metadata only. Encoding clamps it to
+    /// [`MAX_GUARD_MILLIS`].
+    pub guard_millis: u8,
 }
 
-/// Packs `guard_millis`, clamped to [`MAX_GUARD_MILLIS`], into the GUARD field
-/// of `flags` and keeps the NULL bit.
-pub const fn flags_with_guard(flags: u8, guard_millis: u8) -> u8 {
-    let guard = if guard_millis > MAX_GUARD_MILLIS {
-        MAX_GUARD_MILLIS
-    } else {
-        guard_millis
-    };
-    (flags & !(GUARD_MASK << GUARD_SHIFT)) | (guard << GUARD_SHIFT)
+impl From<u8> for Flags {
+    fn from(byte: u8) -> Flags {
+        Flags {
+            null: byte & FLAG_NULL != 0,
+            guard_millis: (byte >> GUARD_SHIFT) & GUARD_MASK,
+        }
+    }
 }
 
-/// Returns the reply turnaround guard in milliseconds encoded in `flags`.
-pub const fn guard_millis(flags: u8) -> u8 {
-    (flags >> GUARD_SHIFT) & GUARD_MASK
+impl From<Flags> for u8 {
+    fn from(flags: Flags) -> u8 {
+        let null = if flags.null { FLAG_NULL } else { 0 };
+        null | (flags.guard_millis.min(MAX_GUARD_MILLIS) << GUARD_SHIFT)
+    }
 }
 
 /// The decoded fields of one packet.
@@ -60,9 +95,9 @@ pub struct Packet {
     /// Plaintext source address.
     pub src: [u8; 4],
     /// Packet TYPE.
-    pub typ: u8,
+    pub kind: PacketType,
     /// NULL and GUARD flags.
-    pub flags: u8,
+    pub flags: Flags,
     /// Permanent register tag.
     pub reg: u16,
     /// Raw register value.
@@ -122,8 +157,9 @@ impl Codec {
         let mut wire = [0u8; PACKET_LEN];
         wire[0..4].copy_from_slice(&packet.src);
         wire[4] = PACKET_VERSION;
-        let mut v0 =
-            u32::from(packet.typ) | (u32::from(packet.flags) << 8) | (u32::from(packet.reg) << 16);
+        let mut v0 = u32::from(u8::from(packet.kind))
+            | (u32::from(u8::from(packet.flags)) << 8)
+            | (u32::from(packet.reg) << 16);
         let mut v1 = packet.value as u32;
         xtea_encrypt(&mut v0, &mut v1, &self.key);
         wire[5..9].copy_from_slice(&v0.to_le_bytes());
@@ -146,8 +182,8 @@ impl Codec {
         xtea_decrypt(&mut v0, &mut v1, &self.key);
         Ok(Packet {
             src,
-            typ: v0 as u8,
-            flags: (v0 >> 8) as u8,
+            kind: PacketType::from(v0 as u8),
+            flags: Flags::from((v0 >> 8) as u8),
             reg: (v0 >> 16) as u16,
             value: v1 as i32,
         })
@@ -194,11 +230,11 @@ mod tests {
     ];
     const TEST_SRC: [u8; 4] = [0xaa, 0xbb, 0xcc, 0xdd];
 
-    fn packet(typ: u8, flags: u8, reg: u16, value: i32) -> Packet {
+    fn packet(kind: PacketType, flags: u8, reg: u16, value: i32) -> Packet {
         Packet {
             src: TEST_SRC,
-            typ,
-            flags,
+            kind,
+            flags: Flags::from(flags),
             reg,
             value,
         }
@@ -207,7 +243,13 @@ mod tests {
     #[test]
     fn wire_constants() {
         assert_eq!((PACKET_LEN, PACKET_VERSION, FLAG_NULL), (13, 0x01, 0x01));
-        assert_eq!((TYPE_GET, TYPE_VALUE, TYPE_SET, TYPE_ACK), (0, 1, 2, 3));
+        let kinds = [
+            PacketType::Get,
+            PacketType::Value,
+            PacketType::Set,
+            PacketType::Ack,
+        ];
+        assert_eq!(kinds.map(u8::from), [0, 1, 2, 3]);
         assert_eq!(XTEA_DELTA.wrapping_mul(32), 0xC6EF_3720);
     }
 
@@ -219,28 +261,28 @@ mod tests {
                 [
                     0xaa, 0xbb, 0xcc, 0xdd, 0x01, 0x12, 0x41, 0x12, 0x3f, 0x43, 0xdc, 0xb4, 0xdf,
                 ],
-                packet(TYPE_GET, 0x28, 0x1234, 0),
+                packet(PacketType::Get, 0x28, 0x1234, 0),
             ),
             (
                 "VALUE",
                 [
                     0xaa, 0xbb, 0xcc, 0xdd, 0x01, 0xfc, 0x73, 0xd5, 0x36, 0xbe, 0x07, 0x86, 0x11,
                 ],
-                packet(TYPE_VALUE, 0x29, 0x1234, -123_456_789),
+                packet(PacketType::Value, 0x29, 0x1234, -123_456_789),
             ),
             (
                 "SET",
                 [
                     0xaa, 0xbb, 0xcc, 0xdd, 0x01, 0x09, 0x8e, 0xe7, 0xff, 0xff, 0x75, 0x1c, 0xbd,
                 ],
-                packet(TYPE_SET, 0x28, 0xbeef, 0x1020_3040),
+                packet(PacketType::Set, 0x28, 0xbeef, 0x1020_3040),
             ),
             (
                 "ACK",
                 [
                     0xaa, 0xbb, 0xcc, 0xdd, 0x01, 0x75, 0x98, 0x1d, 0xd6, 0x39, 0x35, 0xcf, 0x91,
                 ],
-                packet(TYPE_ACK, 0x29, 0xbeef, 0),
+                packet(PacketType::Ack, 0x29, 0xbeef, 0),
             ),
         ];
         let codec = Codec::new(TEST_KEY);
@@ -253,14 +295,14 @@ mod tests {
     #[test]
     fn round_trip() {
         let cases = [
-            packet(TYPE_GET, 0, 0x0001, 0),
-            packet(TYPE_VALUE, 0, 0x0001, 1234),
-            packet(TYPE_VALUE, FLAG_NULL, 0x0005, 0),
-            packet(TYPE_SET, 0, 0x0002, 1234),
-            packet(TYPE_SET, 0, 0x0003, -5678),
-            packet(TYPE_SET, 0, 0xffff, i32::MAX),
-            packet(TYPE_SET, 0, 0x0000, i32::MIN),
-            packet(TYPE_ACK, 0, 0x0002, 0),
+            packet(PacketType::Get, 0, 0x0001, 0),
+            packet(PacketType::Value, 0, 0x0001, 1234),
+            packet(PacketType::Value, FLAG_NULL, 0x0005, 0),
+            packet(PacketType::Set, 0, 0x0002, 1234),
+            packet(PacketType::Set, 0, 0x0003, -5678),
+            packet(PacketType::Set, 0, 0xffff, i32::MAX),
+            packet(PacketType::Set, 0, 0x0000, i32::MIN),
+            packet(PacketType::Ack, 0, 0x0002, 0),
         ];
         let codec = Codec::new(TEST_KEY);
         for case in cases {
@@ -269,29 +311,46 @@ mod tests {
     }
 
     #[test]
-    fn guard_round_trip() {
-        for guard in [0, 1, 20, 127] {
-            let flags = flags_with_guard(FLAG_NULL, guard);
-            assert_ne!(flags & FLAG_NULL, 0, "guard {guard}: NULL bit lost");
-            assert_eq!(guard_millis(flags), guard);
+    fn packet_type_byte() {
+        for byte in 0..=u8::MAX {
+            assert_eq!(u8::from(PacketType::from(byte)), byte);
         }
-        assert_eq!(guard_millis(flags_with_guard(0, 200)), MAX_GUARD_MILLIS);
-        assert_eq!(flags_with_guard(0xff, 0), FLAG_NULL);
-        assert_eq!(flags_with_guard(0xfe, 5), 0x0a);
-        assert_eq!(flags_with_guard(FLAG_NULL, 255), 0xff);
-        let flags = flags_with_guard(FLAG_NULL, 20);
-        assert_eq!(guard_flags(flags), flags_with_guard(0, 20));
+        assert_eq!(PacketType::from(4), PacketType::Unknown(4));
+    }
+
+    #[test]
+    fn flags_byte() {
+        for guard_millis in [0, 1, 20, 127] {
+            let flags = Flags {
+                null: true,
+                guard_millis,
+            };
+            assert_eq!(Flags::from(u8::from(flags)), flags, "guard {guard_millis}");
+        }
+        let flags = |null, guard_millis| u8::from(Flags { null, guard_millis });
+        assert_eq!(flags(false, 200), MAX_GUARD_MILLIS << 1, "clamped guard");
+        assert_eq!(flags(true, 0), 0x01);
+        assert_eq!(flags(false, 5), 0x0a);
+        assert_eq!(flags(true, 255), 0xff);
+        assert_eq!(
+            Flags::from(0xff),
+            Flags {
+                null: true,
+                guard_millis: MAX_GUARD_MILLIS
+            }
+        );
 
         let codec = Codec::new(TEST_KEY);
-        let decoded = codec
-            .decode(&codec.encode(&packet(TYPE_SET, flags, 0x0007, 42)))
-            .unwrap();
-        assert_eq!(decoded.flags, flags);
+        let sent = packet(PacketType::Set, flags(true, 20), 0x0007, 42);
+        assert_eq!(
+            codec.decode(&codec.encode(&sent)).unwrap().flags,
+            sent.flags
+        );
     }
 
     #[test]
     fn version_byte_and_plaintext_source() {
-        let wire = Codec::new(TEST_KEY).encode(&packet(TYPE_GET, 0, 1, 0));
+        let wire = Codec::new(TEST_KEY).encode(&packet(PacketType::Get, 0, 1, 0));
         assert_eq!(wire[4], PACKET_VERSION);
         assert_eq!(wire[0..4], TEST_SRC);
     }
@@ -310,7 +369,7 @@ mod tests {
     #[test]
     fn decode_unsupported_version() {
         let codec = Codec::new(TEST_KEY);
-        let mut wire = codec.encode(&packet(TYPE_GET, 0, 1, 0));
+        let mut wire = codec.encode(&packet(PacketType::Get, 0, 1, 0));
         wire[4] = 0xff;
         assert_eq!(codec.decode(&wire), Err(DecodeError::UnsupportedVersion));
     }
@@ -319,16 +378,16 @@ mod tests {
     fn wrong_key_garbles_block() {
         let mut wrong = [0u8; 16];
         wrong[0] = 0xff;
-        let wire = Codec::new(TEST_KEY).encode(&packet(TYPE_SET, 0, 0x0042, 999));
+        let wire = Codec::new(TEST_KEY).encode(&packet(PacketType::Set, 0, 0x0042, 999));
         let decoded = Codec::new(wrong).decode(&wire).unwrap();
-        assert!(decoded.typ != TYPE_SET || decoded.reg != 0x0042 || decoded.value != 999);
+        assert!(decoded.kind != PacketType::Set || decoded.reg != 0x0042 || decoded.value != 999);
     }
 
     #[test]
     fn ciphertext_changes_with_content() {
         let codec = Codec::new(TEST_KEY);
-        let first = codec.encode(&packet(TYPE_SET, 0, 1, 100));
-        let second = codec.encode(&packet(TYPE_SET, 0, 1, 101));
+        let first = codec.encode(&packet(PacketType::Set, 0, 1, 100));
+        let second = codec.encode(&packet(PacketType::Set, 0, 1, 101));
         assert_ne!(first[5..], second[5..]);
     }
 

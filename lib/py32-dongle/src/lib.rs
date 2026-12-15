@@ -33,64 +33,64 @@ const COMMAND_TIMEOUT: Duration = Duration::from_millis(500);
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum Error {
     /// No dongle matches an empty selector.
-    #[error("py32dongle: device not found")]
+    #[error("no PY32 dongle found")]
     NotFound,
     /// No dongle matches the selector.
-    #[error("py32dongle: selector {0:?}: py32dongle: device not found")]
+    #[error("no PY32 dongle matches selector {0:?}")]
     SelectorNotFound(String),
     /// The dongle is closed.
-    #[error("py32dongle: device closed")]
+    #[error("dongle closed")]
     Closed,
     /// A command got no completion in time.
-    #[error("py32dongle: command timeout")]
+    #[error("command timeout")]
     CommandTimeout,
     /// The receive queue overflowed; the host did not keep up.
-    #[error("py32dongle: receive queue overflow")]
+    #[error("receive queue overflow")]
     ReceiveOverflow,
     /// The firmware reported a failure status.
-    #[error("py32dongle: firmware: {0}")]
+    #[error("firmware failed: {0}")]
     Firmware(Status),
     /// The channel, spreading factor, or receive address is invalid.
-    #[error("py32dongle: invalid radio configuration")]
+    #[error("invalid radio configuration")]
     InvalidConfiguration,
     /// The HELLO response does not describe compatible firmware.
-    #[error("py32dongle: incompatible firmware")]
+    #[error("incompatible firmware")]
     IncompatibleFirmware,
     /// An RF packet has the wrong length.
-    #[error("py32dongle: RF packet length {0}, want {PACKET_LEN}")]
+    #[error("RF packet length {0}, want {PACKET_LEN}")]
     PacketLength(usize),
     /// The receive buffer is shorter than one packet.
     #[error("short buffer")]
     ShortBuffer,
     /// A command completion carried an unexpected payload.
-    #[error("py32dongle: unexpected command response payload")]
+    #[error("unexpected command response payload")]
     UnexpectedPayload,
     /// A received-packet event is malformed.
-    #[error("py32dongle: invalid receive event")]
+    #[error("invalid receive event")]
     InvalidReceiveEvent,
     /// A fault event is malformed.
-    #[error("py32dongle: invalid fault event")]
+    #[error("invalid fault event")]
     InvalidFaultEvent,
     /// A completion matches no pending command.
-    #[error("py32dongle: unexpected command completion")]
+    #[error("unexpected command completion")]
     UnexpectedCompletion,
     /// A command completed twice.
-    #[error("py32dongle: duplicate command completion")]
+    #[error("duplicate command completion")]
     DuplicateCompletion,
     /// A frame failed to encode or decode.
     #[error(transparent)]
     Frame(#[from] FrameError),
     /// Writing a bulk OUT packet failed.
-    #[error("py32dongle: bulk OUT: {0}")]
+    #[error("bulk OUT transfer failed: {0}")]
     BulkOut(Arc<io::Error>),
     /// Reading a bulk IN packet failed.
-    #[error("py32dongle: bulk IN: {0}")]
+    #[error("bulk IN transfer failed: {0}")]
     BulkIn(Arc<io::Error>),
     /// The random session sequence could not be read.
-    #[error("py32dongle: session sequence: {0}")]
+    #[error("failed to read random session sequence: {0}")]
     Sequence(String),
     /// USB enumeration, descriptor validation, or device setup failed.
-    #[error("py32dongle: {0}")]
+    #[error("{0}")]
     Usb(String),
 }
 
@@ -298,7 +298,7 @@ impl Dongle {
             .inner
             .transport
             .close()
-            .map_err(|err| Error::Usb(format!("close: {err}")));
+            .map_err(|err| Error::Usb(format!("failed to close: {err}")));
         if let Some(reader) = self.reader.lock().unwrap().take() {
             let _ = reader.join();
         }

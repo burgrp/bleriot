@@ -23,10 +23,12 @@ Only the firmware entry point is generated, to bake one instance's identity and
 config into its image.
 
 ```rust
+use std::process::ExitCode;
+
 use bleriot_shared::config::SpreadFactor;
 use bleriot_shared::inventory::{Channel, Instance, Inventory};
 
-fn main() {
+fn main() -> ExitCode {
     bleriot_site::cli::start(Inventory(vec![Instance {
         name: "bob".into(),
         address: [/* random RF address */],
@@ -35,7 +37,7 @@ fn main() {
         device_type: bob_spec::device_type(),
         config: bob_spec::Config { default_led_period: 500 }.into(),
         ..Instance::default()
-    }]));
+    }]))
 }
 ```
 

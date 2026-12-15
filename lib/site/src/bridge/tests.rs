@@ -878,7 +878,7 @@ async fn failed_sweeps_nil_node_once_and_polling_recovers() {
     assert_eq!(
         (a.receive().await, b.receive().await),
         (Value::Null, Value::Null),
-        "offline sweep did not nil every register"
+        "offline sweep did not publish null for every register"
     );
     for _ in 0..2 {
         tx.next_get().await.reply(Err(engine::Error::Timeout));
@@ -945,7 +945,7 @@ async fn null_decode_error_and_read_only_requests() {
     assert_eq!(
         provided.receive().await,
         Value::Null,
-        "decode error did not publish nil"
+        "decode error did not publish null"
     );
     provided.requests.send(json!(10.0)).await.unwrap();
     provided.requests.send(Value::Null).await.unwrap();

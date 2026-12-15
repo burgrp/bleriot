@@ -67,8 +67,8 @@ struct HidDevice {
     serial: String,
 }
 
-/// Finds every MCP2210 in the hidraw class directory, in file-name order like
-/// Go's `os.ReadDir`, so "the first MCP2210" is deterministic.
+/// Finds every MCP2210 in the hidraw class directory, sorted by file name, so
+/// "the first MCP2210" is deterministic.
 fn enumerate(class: &Path) -> Result<Vec<HidDevice>, Error> {
     let list_error = |error| Error::List {
         path: class.to_path_buf(),
@@ -115,21 +115,16 @@ fn hid_id_matches(uevent: &str, vendor: u16, product: u16) -> bool {
     let [_, v, p] = fields[..] else {
         return false;
     };
-    match (scan_hex(v), scan_hex(p)) {
-        // The IDs are compared as 16-bit values, as the Go driver does.
-        (Some(v), Some(p)) => v as u16 == vendor && p as u16 == product,
-        _ => false,
-    }
-}
-
-/// Parses a field like Go's `fmt.Sscanf(field, "%x", &u64)`: skips leading
-/// white space, then reads the longest run of hex digits, ignoring the rest.
-fn scan_hex(field: &str) -> Option<u64> {
-    let field = field.trim_start();
-    let end = field
-        .find(|c: char| !c.is_ascii_hexdigit())
-        .unwrap_or(field.len());
-    u64::from_str_radix(&field[..end], 16).ok()
+    // `from_str_radix` also accepts a sign, which a uevent never contains.
+    let id = |field: &str| {
+        if field.is_empty() || !field.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(field, 16)
+            .ok()
+            .and_then(|id| u16::try_from(id).ok())
+    };
+    id(v) == Some(vendor) && id(p) == Some(product)
 }
 
 /// Walks up sysfs from a HID device directory and returns the first `serial`
@@ -233,16 +228,13 @@ mod tests {
     }
 
     #[test]
-    fn hid_id_parsing_follows_go_sscanf() {
+    fn hid_id_parsing() {
         let matches = |text: &str| hid_id_matches(text, VENDOR_ID, PRODUCT_ID);
         assert!(matches("HID_ID=0003:000004D8:000000DE"));
         assert!(matches("HID_ID=0003:4d8:de"));
-        assert!(matches("HID_ID=0003: 04D8:\t00DE"), "leading white space");
-        assert!(matches("HID_ID=0003:04D8zz:00DEzz"), "trailing garbage");
-        assert!(
-            matches("HID_ID=0003:000104D8:000100DE"),
-            "16-bit truncation"
-        );
+        assert!(!matches("HID_ID=0003: 04D8:00DE"), "white space");
+        assert!(!matches("HID_ID=0003:04D8zz:00DE"), "trailing garbage");
+        assert!(!matches("HID_ID=0003:000104D8:000000DE"), "above 16 bits");
         assert!(!matches("HID_ID=0003:+4D8:00DE"), "sign");
         assert!(!matches("HID_ID=0003::00DE"), "empty field");
         assert!(!matches("HID_ID=0003:FFFFFFFFFFFFFFFFF:00DE"), "overflow");
@@ -254,11 +246,10 @@ mod tests {
             !matches("HID_ID=0003:0000046D:0000C52B\nHID_ID=0003:000004D8:000000DE"),
             "only the first HID_ID counts"
         );
-        assert_eq!(scan_hex("0x4D8"), Some(0), "Go reads only the 0");
     }
 
     #[test]
-    fn enumerate_filters_and_sorts_like_go_read_dir() {
+    fn enumerate_filters_and_sorts_by_name() {
         let root = fake_sysfs();
         let devices = enumerate(&root.0.join("class")).unwrap();
         let want = [
@@ -324,10 +315,7 @@ mod tests {
         assert!(matches!(resolve_in(&class, ""), Err(Error::NotFound)));
         let err = resolve_in(&class, "SER9").unwrap_err();
         assert!(err.is_not_found());
-        assert_eq!(
-            err.to_string(),
-            "mcp2210: no device with serial \"SER9\": mcp2210: device not found"
-        );
+        assert_eq!(err.to_string(), "no MCP2210 with serial \"SER9\"");
         // Unlike discover, resolve reports a missing HID subsystem.
         assert!(matches!(
             resolve_in(&root.0.join("missing"), ""),

@@ -25,7 +25,7 @@ static EXECUTOR: StaticCell<Executor> = StaticCell::new();
 pub fn run(provisioning: Provisioning, config: Config) -> ! {
     rtt_init_print!();
     let mut hal = py32_hal::Config::default();
-    // 24 MHz HSI, as the TinyGo firmware used.
+    // Run the core from the internal 24 MHz oscillator (HSI).
     hal.rcc.hsi = Some(HsiFs::HSI_24MHZ);
     let p = py32_hal::init(hal);
     let executor = EXECUTOR.init(Executor::new());

@@ -3,9 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bleriot_shared::inventory::RegType;
-use bleriot_shared::protocol::{
-    Codec, FLAG_NULL, Packet, TYPE_ACK, TYPE_GET, TYPE_SET, TYPE_VALUE,
-};
+use bleriot_shared::protocol::{Codec, Flags, Packet, PacketType};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -115,10 +113,18 @@ impl RadioHandle {
         }
     }
 
-    fn inject(&self, codec: &Codec, src: [u8; 4], typ: u8, flags: u8, reg: u16, value: i32) {
+    fn inject(
+        &self,
+        codec: &Codec,
+        src: [u8; 4],
+        kind: PacketType,
+        flags: Flags,
+        reg: u16,
+        value: i32,
+    ) {
         let wire = codec.encode(&Packet {
             src,
-            typ,
+            kind,
             flags,
             reg,
             value,
@@ -201,15 +207,18 @@ async fn get_carries_guard_and_returns_value() {
     let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     assert_eq!(
-        (
-            request.typ,
-            request.reg,
-            protocol::guard_millis(request.flags)
-        ),
-        (TYPE_GET, REG_TEMP, 20)
+        (request.kind, request.reg, request.flags.guard_millis),
+        (PacketType::Get, REG_TEMP, 20)
     );
     assert_eq!(request.src, HUB);
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 4242);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        4242,
+    );
     assert_eq!(
         task.await.unwrap().unwrap(),
         Update {
@@ -235,7 +244,7 @@ impl Radio for ChangingGuardRadio {
     ) -> BoxFuture<'a, Result<(), BoxError>> {
         let result = (|| {
             let packet = self.codec.decode(payload)?;
-            let encoded = protocol::guard_millis(packet.flags);
+            let encoded = packet.flags.guard_millis;
             let mut current = self.current.lock().unwrap();
             if Duration::from_millis(u64::from(encoded)) != guard || guard < *current {
                 return Err(BoxError::from("stale reply guard"));
@@ -245,8 +254,14 @@ impl Radio for ChangingGuardRadio {
             if guards.len() == 1 {
                 *current = ms(20);
             } else {
-                self.inner
-                    .inject(&self.codec, NODE, TYPE_VALUE, packet.flags, packet.reg, 42);
+                self.inner.inject(
+                    &self.codec,
+                    NODE,
+                    PacketType::Value,
+                    packet.flags,
+                    packet.reg,
+                    42,
+                );
             }
             Ok(())
         })();
@@ -310,11 +325,11 @@ async fn set_and_set_null_carry_guard() {
     let set = spawn_set(&engine, 250);
     let request = handle.next_sent(&codec).await;
     assert_eq!(
-        (request.typ, protocol::guard_millis(request.flags)),
-        (TYPE_SET, 7)
+        (request.kind, request.flags.guard_millis),
+        (PacketType::Set, 7)
     );
-    assert_eq!((request.flags & FLAG_NULL, request.value), (0, 250));
-    handle.inject(&codec, NODE, TYPE_ACK, request.flags, request.reg, 0);
+    assert_eq!((request.flags.null, request.value), (false, 250));
+    handle.inject(&codec, NODE, PacketType::Ack, request.flags, request.reg, 0);
     set.await.unwrap().unwrap();
 
     let engine2 = engine.clone();
@@ -325,16 +340,11 @@ async fn set_and_set_null_carry_guard() {
     });
     let request = handle.next_sent(&codec).await;
     assert_eq!(
-        (request.typ, protocol::guard_millis(request.flags)),
-        (TYPE_SET, 7)
+        (request.kind, request.flags.guard_millis),
+        (PacketType::Set, 7)
     );
-    assert_ne!(
-        request.flags & FLAG_NULL,
-        0,
-        "null SET flags = {:#x}",
-        request.flags
-    );
-    handle.inject(&codec, NODE, TYPE_ACK, request.flags, request.reg, 0);
+    assert!(request.flags.null, "null SET flags = {:?}", request.flags);
+    handle.inject(&codec, NODE, PacketType::Ack, request.flags, request.reg, 0);
     clear.await.unwrap().unwrap();
 }
 
@@ -344,8 +354,15 @@ async fn get_retries_then_succeeds() {
     *handle.radio.drop.lock().unwrap() = 1;
     let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
-    assert_eq!(request.typ, TYPE_GET);
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 7);
+    assert_eq!(request.kind, PacketType::Get);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        7,
+    );
     assert_eq!(task.await.unwrap().unwrap().value, 7);
 }
 
@@ -362,15 +379,36 @@ async fn retry_duplicate_cannot_complete_next_transaction() {
         let request = handle.next_sent(&codec).await;
         handle.radio.set_guard(ms(next_guard));
         handle.next_sent(&codec).await;
-        handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 11);
+        handle.inject(
+            &codec,
+            NODE,
+            PacketType::Value,
+            request.flags,
+            request.reg,
+            11,
+        );
 
         let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
         sleep(ms(duplicate_delay)).await;
-        handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 11);
+        handle.inject(
+            &codec,
+            NODE,
+            PacketType::Value,
+            request.flags,
+            request.reg,
+            11,
+        );
 
         assert_eq!(first.await.unwrap().unwrap().value, 11, "{name}: first");
         let request = handle.next_sent(&codec).await;
-        handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 22);
+        handle.inject(
+            &codec,
+            NODE,
+            PacketType::Value,
+            request.flags,
+            request.reg,
+            22,
+        );
         assert_eq!(
             second.await.unwrap().unwrap().value,
             22,
@@ -390,15 +428,15 @@ async fn retry_duplicate_ack_cannot_complete_next_set() {
     let first = spawn_set(&engine, 11);
     let request = handle.next_sent(&codec).await;
     handle.next_sent(&codec).await;
-    handle.inject(&codec, NODE, TYPE_ACK, request.flags, request.reg, 0);
+    handle.inject(&codec, NODE, PacketType::Ack, request.flags, request.reg, 0);
 
     let second = spawn_set(&engine, 22);
-    handle.inject(&codec, NODE, TYPE_ACK, request.flags, request.reg, 0);
+    handle.inject(&codec, NODE, PacketType::Ack, request.flags, request.reg, 0);
     first.await.unwrap().unwrap();
 
     let request = handle.next_sent(&codec).await;
     assert_eq!(request.value, 22);
-    handle.inject(&codec, NODE, TYPE_ACK, request.flags, request.reg, 0);
+    handle.inject(&codec, NODE, PacketType::Ack, request.flags, request.reg, 0);
     second.await.unwrap().unwrap();
     let packet = engine.snapshot_node(NODE).packet;
     assert_eq!(
@@ -414,10 +452,17 @@ async fn get_ignores_wrong_source_register_and_type() {
     let codec2 = add_node(&engine, "other", CHANNEL, NODE2, TEST_KEY2);
     let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
-    handle.inject(&codec2, NODE2, TYPE_VALUE, request.flags, REG_TEMP, 1);
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, REG_OTHER, 2);
-    handle.inject(&codec, NODE, TYPE_ACK, request.flags, REG_TEMP, 0);
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, REG_TEMP, 4);
+    handle.inject(
+        &codec2,
+        NODE2,
+        PacketType::Value,
+        request.flags,
+        REG_TEMP,
+        1,
+    );
+    handle.inject(&codec, NODE, PacketType::Value, request.flags, REG_OTHER, 2);
+    handle.inject(&codec, NODE, PacketType::Ack, request.flags, REG_TEMP, 0);
+    handle.inject(&codec, NODE, PacketType::Value, request.flags, REG_TEMP, 4);
     assert_eq!(
         task.await.unwrap().unwrap().value,
         4,
@@ -448,7 +493,7 @@ async fn same_channel_transactions_queue() {
     handle.inject(
         &codec,
         NODE,
-        TYPE_VALUE,
+        PacketType::Value,
         first_request.flags,
         first_request.reg,
         1,
@@ -457,7 +502,7 @@ async fn same_channel_transactions_queue() {
     handle.inject(
         &codec,
         NODE,
-        TYPE_VALUE,
+        PacketType::Value,
         second_request.flags,
         second_request.reg,
         2,
@@ -483,8 +528,22 @@ async fn distinct_channels_proceed_concurrently() {
     let second = spawn_get(&engine, CancellationToken::new(), NODE2, REG_TEMP);
     let request1 = radio1.next_sent(&codec1).await;
     let request2 = radio2.next_sent(&codec2).await;
-    radio1.inject(&codec1, NODE, TYPE_VALUE, request1.flags, request1.reg, 1);
-    radio2.inject(&codec2, NODE2, TYPE_VALUE, request2.flags, request2.reg, 2);
+    radio1.inject(
+        &codec1,
+        NODE,
+        PacketType::Value,
+        request1.flags,
+        request1.reg,
+        1,
+    );
+    radio2.inject(
+        &codec2,
+        NODE2,
+        PacketType::Value,
+        request2.flags,
+        request2.reg,
+        2,
+    );
     assert_eq!(first.await.unwrap().unwrap().value, 1);
     assert_eq!(second.await.unwrap().unwrap().value, 2);
 }
@@ -504,7 +563,7 @@ async fn radio_replacement_preserves_channel_gate() {
         .add_radio(CHANNEL, replacement.radio.clone())
         .unwrap();
     let retry = old.next_sent(&codec).await;
-    old.inject(&codec, NODE, TYPE_VALUE, retry.flags, retry.reg, 11);
+    old.inject(&codec, NODE, PacketType::Value, retry.flags, retry.reg, 11);
     assert_eq!(
         first.await.unwrap().unwrap().value,
         11,
@@ -513,7 +572,14 @@ async fn radio_replacement_preserves_channel_gate() {
 
     let request = replacement.next_sent(&codec).await;
     assert_eq!(request.reg, REG_OTHER);
-    replacement.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 22);
+    replacement.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        22,
+    );
     assert_eq!(
         second.await.unwrap().unwrap().value,
         22,
@@ -543,7 +609,14 @@ async fn cancellation_while_queued() {
         "canceled queued transaction transmitted"
     );
 
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 1);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        1,
+    );
     first.await.unwrap().unwrap();
     let get = *engine
         .snapshot_node(NODE)
@@ -561,7 +634,14 @@ async fn dropped_queued_transaction_never_transmits() {
     settle().await;
     queued.abort();
     settle().await;
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 1);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        1,
+    );
     first.await.unwrap().unwrap();
     sleep(ms(500)).await;
     assert_eq!(
@@ -599,11 +679,25 @@ async fn cancellation_after_send_drains_before_release() {
     handle.next_call().await;
 
     let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 11);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        11,
+    );
     assert!(matches!(first.await.unwrap(), Err(Error::Canceled)));
 
     let request = handle.next_sent(&codec).await;
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 22);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        22,
+    );
     assert_eq!(
         second.await.unwrap().unwrap().value,
         22,
@@ -621,12 +715,26 @@ async fn cancellation_during_retry_success_drain_does_not_release_gate() {
     handle.next_call().await;
     handle.next_sent(&codec).await;
     handle.next_call().await;
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 11);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        11,
+    );
     handle.next_call().await;
     cancel.cancel();
 
     let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 11);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        11,
+    );
     tokio::select! {
         _ = handle.sent.recv() => panic!("next transaction sent while the retry-success drain owned the channel"),
         _ = sleep(ms(5)) => {}
@@ -637,7 +745,14 @@ async fn cancellation_during_retry_success_drain_does_not_release_gate() {
         "cancellation aborted the successful drain"
     );
     let request = handle.next_sent(&codec).await;
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 22);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        22,
+    );
     assert_eq!(
         second.await.unwrap().unwrap().value,
         22,
@@ -653,7 +768,7 @@ async fn final_timeout_quarantines_late_reply() {
     let second_attempt = handle.next_sent(&codec).await;
     let late = codec.encode(&Packet {
         src: NODE,
-        typ: TYPE_VALUE,
+        kind: PacketType::Value,
         flags: second_attempt.flags,
         reg: second_attempt.reg,
         value: 11,
@@ -667,7 +782,14 @@ async fn final_timeout_quarantines_late_reply() {
 
     let second = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 22);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        22,
+    );
     assert_eq!(
         second.await.unwrap().unwrap().value,
         22,
@@ -728,7 +850,14 @@ async fn snapshot_counts_get_value() {
     let (engine, mut handle, codec) = new_test_engine(ms(50), 1);
     let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 1);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        1,
+    );
     task.await.unwrap().unwrap();
     let stats = engine.snapshot_node(NODE);
     let get = stats.transaction(TransactionOperation::Get);
@@ -763,7 +892,7 @@ async fn snapshot_counts_set_ack() {
     let (engine, mut handle, codec) = new_test_engine(ms(50), 1);
     let task = spawn_set(&engine, 5);
     let request = handle.next_sent(&codec).await;
-    handle.inject(&codec, NODE, TYPE_ACK, request.flags, request.reg, 0);
+    handle.inject(&codec, NODE, PacketType::Ack, request.flags, request.reg, 0);
     task.await.unwrap().unwrap();
     let stats = engine.snapshot_node(NODE);
     assert_eq!(
@@ -784,7 +913,14 @@ async fn snapshot_counts_retry_and_timeout() {
     *handle.radio.drop.lock().unwrap() = 1;
     let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 1);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        1,
+    );
     task.await.unwrap().unwrap();
     let get = *engine
         .snapshot_node(NODE)
@@ -872,7 +1008,14 @@ async fn send_error_after_timeout_drains_response() {
     *handle.radio.send_err.lock().unwrap() = Some("retry send failed".into());
     handle.next_call().await;
     handle.next_call().await;
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 7);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        7,
+    );
     match task.await.unwrap() {
         Err(Error::Send(err)) => assert_eq!(err.to_string(), "retry send failed"),
         other => panic!("get = {other:?}, want wrapped retry send error"),
@@ -908,25 +1051,36 @@ async fn packet_classification_accounting() {
     let task = spawn_get(&engine, CancellationToken::new(), NODE, REG_TEMP);
     let request = handle.next_sent(&codec).await;
     let flags = request.flags;
-    handle.inject(&codec, unknown_addr, TYPE_VALUE, flags, REG_TEMP, 1);
+    handle.inject(&codec, unknown_addr, PacketType::Value, flags, REG_TEMP, 1);
     let mut invalid_version = codec.encode(&Packet {
         src: NODE,
-        typ: TYPE_VALUE,
+        kind: PacketType::Value,
         flags,
         reg: REG_TEMP,
         value: 2,
     });
     invalid_version[4] = 0xff;
     handle.inject_raw(invalid_version);
-    handle.inject(&codec, NODE, TYPE_GET, flags, REG_TEMP, 3);
-    handle.inject(&codec, NODE, TYPE_VALUE, flags | FLAG_NULL, unknown_reg, 0);
-    handle.inject(&codec, NODE, TYPE_VALUE, flags | FLAG_NULL, REG_TEMP, 0);
+    handle.inject(&codec, NODE, PacketType::Get, flags, REG_TEMP, 3);
+    let null = Flags {
+        null: true,
+        ..flags
+    };
+    handle.inject(&codec, NODE, PacketType::Value, null, unknown_reg, 0);
+    handle.inject(&codec, NODE, PacketType::Value, null, REG_TEMP, 0);
     let update = task.await.unwrap().unwrap();
     assert!(update.null, "get NULL = {update:?}");
 
     let task = spawn_get(&engine, CancellationToken::new(), NODE, unknown_reg);
     let request = handle.next_sent(&codec).await;
-    handle.inject(&codec, NODE, TYPE_VALUE, request.flags, request.reg, 44);
+    handle.inject(
+        &codec,
+        NODE,
+        PacketType::Value,
+        request.flags,
+        request.reg,
+        44,
+    );
     assert_eq!(
         task.await.unwrap().unwrap(),
         Update {

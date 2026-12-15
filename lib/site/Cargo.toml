@@ -8,8 +8,8 @@ repository.workspace = true
 
 [features]
 default = ["tls"]
-# https:// Registry URLs. The Go hub accepted them, so the feature is on by
-# default; it needs a C toolchain to build the TLS library.
+# https:// Registry URLs. On by default; it needs a C toolchain to build the
+# TLS library.
 tls = ["bleriot-registry/rustls"]
 # Hardware-in-the-loop functional tests and benchmarks (two USB radio dongles).
 dongles = []

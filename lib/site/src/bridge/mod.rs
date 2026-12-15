@@ -244,7 +244,7 @@ impl PolledNode {
     }
 
     // A sweep without any success counts as failed. At the threshold the node
-    // becomes unavailable and every register publishes nil once.
+    // becomes unavailable and every register publishes null once.
     fn note_failed_sweep(&self, started_with: u64, threshold: u32) {
         {
             let mut liveness = self.liveness.lock().unwrap();
@@ -569,7 +569,7 @@ impl Bridge {
 
     /// Adds a node to its channel scheduler and returns at once.
     ///
-    /// Every Registry provider starts at nil; the first sweep follows
+    /// Every Registry provider starts at null; the first sweep follows
     /// immediately. Cancel `cancel` to stop serving the node.
     pub fn serve_node(&self, cancel: CancellationToken, node: Arc<Node>) {
         if node.descriptor.registers.is_empty() {

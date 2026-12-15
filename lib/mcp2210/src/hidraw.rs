@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, IntoRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::Duration;
 
@@ -47,17 +47,6 @@ impl HidTransport for Hidraw {
         // WouldBlock; after a disconnect it reports the kernel's error.
         retry_interrupted(|| self.file.read(buf))
     }
-
-    fn close(self: Box<Self>) -> io::Result<()> {
-        let fd = self.file.into_raw_fd();
-        // SAFETY: `fd` was just released by the `File` that owned it, so it is
-        // open, owned by nothing else, and closed exactly once here.
-        if unsafe { libc::close(fd) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
 }
 
 /// Waits up to `timeout` for `file` to have an input report queued, or to
@@ -83,7 +72,7 @@ fn wait_readable(file: &File, timeout: Duration) -> io::Result<()> {
     Ok(())
 }
 
-/// Repeats `op` while it fails with `EINTR`, as Go's runtime does for file I/O.
+/// Repeats `op` while it fails with `EINTR`.
 fn retry_interrupted<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     loop {
         match op() {
@@ -155,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn write_sends_whole_report_and_close_succeeds() {
+    fn write_sends_whole_report() {
         let (mut hid, device) = socket_hidraw();
         let mut report = [0; REPORT_LEN + 1];
         report[1] = 0x21;
@@ -163,6 +152,12 @@ mod tests {
         let mut buf = [0; 2 * REPORT_LEN];
         assert_eq!(device.recv(&mut buf).expect("recv"), REPORT_LEN + 1);
         assert_eq!(buf[..REPORT_LEN + 1], report);
-        Box::new(hid).close().expect("close");
+    }
+
+    #[test]
+    fn drop_closes_the_node() {
+        let (hid, device) = socket_hidraw();
+        drop(hid);
+        assert!(device.send(&[0]).is_err(), "the host end is still open");
     }
 }

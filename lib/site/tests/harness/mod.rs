@@ -207,13 +207,8 @@ impl Harness {
         let dongles = DONGLES.lock().await;
         let hub = open_dongle(&hub_env, sc, HUB_ADDR)
             .unwrap_or_else(|err| panic!("hub dongle {hub_env:?}: {err}"));
-        let node = match open_dongle(&node_env, sc, NODE_ADDR) {
-            Ok(node) => node,
-            Err(err) => {
-                let _ = hub.close();
-                panic!("node dongle {node_env:?}: {err}");
-            }
-        };
+        let node = open_dongle(&node_env, sc, NODE_ADDR)
+            .unwrap_or_else(|err| panic!("node dongle {node_env:?}: {err}"));
 
         // The hub radio's receive loop closes the hub dongle on cancellation.
         let cancel = CancellationToken::new();
@@ -262,12 +257,12 @@ impl Harness {
             move || {
                 let mut node =
                     bleriot_node::Node::new(radio, &provisioning, device, StdClock(Instant::now()));
+                // Dropping the node at the end closes its dongle.
                 while !stop.load(Ordering::Relaxed) {
                     if !futures::executor::block_on(node.poll()) {
                         std::thread::yield_now();
                     }
                 }
-                let _ = node.radio_mut().inner.close();
             }
         });
 

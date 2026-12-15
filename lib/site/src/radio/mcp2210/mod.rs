@@ -36,6 +36,9 @@ pub enum Error {
     /// A register access failed during an operation that the driver reports as successful.
     #[error(transparent)]
     Transport(TransportError),
+    /// The dongle was closed.
+    #[error("dongle closed")]
+    Closed,
 }
 
 struct HostClock(Instant);
@@ -57,9 +60,8 @@ impl pan211x::Clock for HostClock {
 type Driver = DriverBleLongRange<McpRegisters<Device>, HostClock>;
 
 struct Inner {
-    driver: Driver,
-    // Set by close; it stops further USB commands.
-    closed: bool,
+    /// `None` once the dongle is closed, which also closes the MCP2210.
+    driver: Option<Driver>,
 }
 
 /// One MCP2210 + PAN211x RF endpoint on a single channel.
@@ -79,26 +81,19 @@ impl Dongle {
     /// `channel` and `spread_factor`, and sets the pipe-0 receive address.
     ///
     /// The spreading factor must match the nodes that this dongle talks to. The
-    /// dongle takes ownership of `device`; a failed open closes it.
+    /// dongle takes ownership of `device`; a failed open drops it.
     pub fn open(
         mut device: Device,
         channel: u8,
         spread_factor: SpreadFactor,
         rx_addr: [u8; 4],
     ) -> Result<Dongle, Error> {
-        if let Err(err) = device.configure(DEFAULT_SPI_CONFIG, &[LED_RED_PIN, LED_GREEN_PIN]) {
-            let _ = device.close();
-            return Err(err.into());
-        }
+        device.configure(DEFAULT_SPI_CONFIG, &[LED_RED_PIN, LED_GREEN_PIN])?;
         let mut driver =
             DriverBleLongRange::new(McpRegisters::new(device), HostClock(Instant::now()));
-        if let Err(err) = start_radio(&mut driver, channel, spread_factor, rx_addr) {
-            let _ = driver.registers_mut().transport_mut().close();
-            return Err(err.into());
-        }
+        start_radio(&mut driver, channel, spread_factor, rx_addr)?;
         let inner = Arc::new(Mutex::new(Inner {
-            driver,
-            closed: false,
+            driver: Some(driver),
         }));
         let set_pin = {
             let inner = inner.clone();
@@ -108,12 +103,8 @@ impl Dongle {
                 // radio traffic. After close, a late LED timer must not send a
                 // command, because a stale HID response would desynchronize the
                 // next session on the device.
-                if !inner.closed {
-                    let _ = inner
-                        .driver
-                        .registers_mut()
-                        .transport_mut()
-                        .set_gpio(pin, on);
+                if let Some(driver) = inner.driver.as_mut() {
+                    let _ = driver.registers_mut().transport_mut().set_gpio(pin, on);
                 }
             })
         };
@@ -129,8 +120,9 @@ impl Dongle {
     pub fn send(&self, dst: [u8; 4], payload: &[u8]) -> Result<(), Error> {
         self.red.trigger();
         let mut inner = self.inner.lock().unwrap();
-        let result = inner.driver.send(dst, payload);
-        let transport = inner.driver.registers_mut().take_error();
+        let driver = inner.driver.as_mut().ok_or(Error::Closed)?;
+        let result = driver.send(dst, payload);
+        let transport = driver.registers_mut().take_error();
         match (result, transport) {
             (Err(err), _) => Err(err.into()),
             (Ok(()), Some(err)) => Err(Error::Transport(err)),
@@ -143,8 +135,9 @@ impl Dongle {
     pub fn receive(&self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
         let (received, transport) = {
             let mut inner = self.inner.lock().unwrap();
-            let received = inner.driver.receive(buf);
-            (received, inner.driver.registers_mut().take_error())
+            let driver = inner.driver.as_mut().ok_or(Error::Closed)?;
+            let received = driver.receive(buf);
+            (received, driver.registers_mut().take_error())
         };
         if let Some(err) = transport {
             return Err(Error::Transport(err));
@@ -164,17 +157,12 @@ impl Dongle {
     /// Turns both LEDs off, stops their timers, and closes the MCP2210.
     ///
     /// The LED timers stop first, and their final writes complete. Then the USB
-    /// lock is taken, so no command is in progress when the device closes and,
-    /// with the closed flag, no command can start after it.
-    pub fn close(&self) -> Result<(), Error> {
+    /// lock is taken, so no command is in progress when the device closes, and
+    /// no command can start after it. Closing again does nothing.
+    pub fn close(&self) {
         self.red.stop();
         self.green.stop();
-        let mut inner = self.inner.lock().unwrap();
-        if inner.closed {
-            return Ok(());
-        }
-        inner.closed = true;
-        Ok(inner.driver.registers_mut().transport_mut().close()?)
+        self.inner.lock().unwrap().driver = None;
     }
 }
 
@@ -237,7 +225,8 @@ impl super::Dongle for Dongle {
     }
 
     fn close(&self) -> Result<(), BoxError> {
-        Ok(Dongle::close(self)?)
+        Dongle::close(self);
+        Ok(())
     }
 }
 

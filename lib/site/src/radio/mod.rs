@@ -9,7 +9,7 @@ pub mod mcp2210;
 mod py32;
 mod reconnect;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -26,12 +26,12 @@ const RECEIVE_QUEUE: usize = 16;
 
 /// A replacement dongle needs a longer reply guard than the request carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("radio: replacement dongle needs a longer reply guard")]
+#[error("replacement dongle needs a longer reply guard")]
 pub struct GuardChanged;
 
 /// No physical device is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("radio: dongle offline")]
+#[error("dongle offline")]
 pub struct Offline;
 
 /// One RF endpoint: a radio on a single channel and receive address, reached
@@ -136,7 +136,7 @@ impl engine::Radio for Radio {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || dongle.send_with_guard(dst, &payload, guard))
                 .await
-                .map_err(|err| BoxError::from(format!("radio: send task failed: {err}")))?
+                .map_err(|err| BoxError::from(format!("send task failed: {err}")))?
         })
     }
 
@@ -187,18 +187,16 @@ fn receive_loop(cancel: &CancellationToken, dongle: &dyn Dongle, tx: &mpsc::Send
 /// Adapts a [`Dongle`] to the node runtime, the node end of the link. It runs
 /// no receive thread: the runtime polls it. On the host it lets the node
 /// runtime run over real RF for functional tests without a microcontroller.
+///
+/// The node radio owns the dongle: dropping it closes the dongle.
 pub struct NodeRadio {
     dongle: Arc<dyn Dongle>,
-    closed: Mutex<bool>,
 }
 
 impl NodeRadio {
     /// Wraps a dongle that is already configured for the node's receive address.
     pub fn new(dongle: Arc<dyn Dongle>) -> NodeRadio {
-        NodeRadio {
-            dongle,
-            closed: Mutex::new(false),
-        }
+        NodeRadio { dongle }
     }
 
     /// Transmits one packet to `dst`.
@@ -211,14 +209,11 @@ impl NodeRadio {
     pub fn receive(&self, buf: &mut [u8]) -> Option<usize> {
         self.dongle.receive(buf).ok().flatten()
     }
+}
 
-    /// Releases the dongle once.
-    pub fn close(&self) -> Result<(), BoxError> {
-        let mut closed = self.closed.lock().unwrap();
-        if std::mem::replace(&mut *closed, true) {
-            return Ok(());
-        }
-        self.dongle.close()
+impl Drop for NodeRadio {
+    fn drop(&mut self) {
+        let _ = self.dongle.close();
     }
 }
 
@@ -239,6 +234,7 @@ mod tests {
     use super::*;
     use crate::engine::Radio as _;
     use std::collections::VecDeque;
+    use std::sync::Mutex;
     use std::sync::mpsc as std_mpsc;
 
     #[derive(Default)]
@@ -370,8 +366,8 @@ mod tests {
         let mut buf = [0u8; 8];
         assert_eq!(radio.receive(&mut buf), Some(4));
         assert_eq!(&buf[..4], &[2, 4, 6, 8]);
-        radio.close().unwrap();
-        radio.close().unwrap();
+        assert_eq!(*dongle.closes.lock().unwrap(), 0);
+        drop(radio);
         assert_eq!(*dongle.closes.lock().unwrap(), 1);
     }
 }
