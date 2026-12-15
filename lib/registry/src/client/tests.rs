@@ -2,6 +2,7 @@
 //! every timing assertion is exact.
 
 use super::*;
+use reqwest::StatusCode;
 use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -40,7 +41,8 @@ impl PollCall {
 }
 
 /// Forwards each call when its future is first polled, as an HTTP request is
-/// sent; dropping the future drops the reply channel.
+/// sent; dropping the future drops the reply channel. An unanswered call fails
+/// as cancelled.
 struct FakeTransport {
     publishes: mpsc::UnboundedSender<PublishCall>,
     polls: mpsc::UnboundedSender<PollCall>,
@@ -64,12 +66,8 @@ impl Transport for FakeTransport {
                 at: Instant::now(),
                 reply,
             };
-            self.publishes
-                .send(call)
-                .map_err(|_| Error::Request("closed".into()))?;
-            response
-                .await
-                .unwrap_or_else(|_| Err(Error::Request("unanswered".into())))
+            self.publishes.send(call).map_err(|_| Error::Cancelled)?;
+            response.await.unwrap_or(Err(Error::Cancelled))
         })
     }
 
@@ -86,12 +84,8 @@ impl Transport for FakeTransport {
                 at: Instant::now(),
                 reply,
             };
-            self.polls
-                .send(call)
-                .map_err(|_| Error::Request("closed".into()))?;
-            response
-                .await
-                .unwrap_or_else(|_| Err(Error::Request("unanswered".into())))
+            self.polls.send(call).map_err(|_| Error::Cancelled)?;
+            response.await.unwrap_or(Err(Error::Cancelled))
         })
     }
 }
@@ -186,8 +180,8 @@ fn metadata(value: Value) -> Metadata {
     map
 }
 
-/// Port of reg `TestClient_Provide_InitialValue`, plus Go's synchronous and
-/// error-ignoring initial publication.
+/// The initial publication completes before `provide` returns, and its
+/// failure does not fail `provide`.
 #[tokio::test(start_paused = true)]
 async fn initial_publication_completes_before_provide_returns() {
     let mut h = harness();
@@ -216,7 +210,9 @@ async fn initial_publication_completes_before_provide_returns() {
         "poller started before the initial publication"
     );
 
-    let _ = initial.reply.send(Err(Error::Status(500)));
+    let _ = initial
+        .reply
+        .send(Err(Error::Status(StatusCode::INTERNAL_SERVER_ERROR)));
     let (_updates, _requests) = task
         .await
         .unwrap()
@@ -224,7 +220,8 @@ async fn initial_publication_completes_before_provide_returns() {
     assert_eq!(h.next_poll().await.names, ["temp"]);
 }
 
-/// Port of reg `TestClient_Provide_RejectsDuplicateNameAndInvalidTTL`.
+/// Rejects a TTL whose refresh interval is zero, a TTL longer than the
+/// Registry accepts, and a name that is provided already.
 #[tokio::test(start_paused = true)]
 async fn rejects_invalid_ttl_and_duplicate_names() {
     let mut h = harness();
@@ -247,10 +244,12 @@ async fn rejects_invalid_ttl_and_duplicate_names() {
         provide("tiny", Duration::from_nanos(1)).await,
         Err(Error::InvalidTtl)
     ));
-    assert!(matches!(
-        provide("huge", Duration::MAX).await,
-        Err(Error::TtlTooLarge(_))
-    ));
+    for ttl in [MAX_DURATION + Duration::from_nanos(1), Duration::MAX] {
+        assert!(matches!(
+            provide("huge", ttl).await,
+            Err(Error::TtlTooLarge(rejected)) if rejected == ttl
+        ));
+    }
     assert!(
         h.publishes.try_recv().is_err(),
         "a rejected provider published"
@@ -266,18 +265,19 @@ async fn rejects_invalid_ttl_and_duplicate_names() {
     again.cancel();
 }
 
-/// The largest Go duration is accepted; its first refresh lies 146 years out.
+/// The longest TTL the Registry accepts is accepted; its first refresh lies
+/// 146 years out.
 #[tokio::test(start_paused = true)]
-async fn largest_go_ttl_is_accepted() {
+async fn longest_ttl_is_accepted() {
     let mut h = harness();
     let cancel = CancellationToken::new();
-    let ttl = Duration::from_nanos(i64::MAX as u64);
+    let ttl = MAX_DURATION;
     let (_updates, _requests) = h.provide(&cancel, "max", json!(1), ttl).await;
     h.no_publish_for(Duration::from_secs(365 * 86_400)).await;
     cancel.cancel();
 }
 
-/// Port of reg `TestClient_Provide_Updates`.
+/// Updates are published with the initial metadata and TTL.
 #[tokio::test(start_paused = true)]
 async fn updates_publish_with_initial_metadata_and_ttl() {
     let mut h = harness();
@@ -308,8 +308,7 @@ async fn updates_publish_with_initial_metadata_and_ttl() {
     assert_eq!(h.next_publish().await.value, Value::Null);
 }
 
-/// Port of reg `TestClient_Provide_SerializesUpdatesAndRefreshes`: a slow
-/// publication delays refreshes instead of overlapping with them.
+/// A slow publication delays refreshes instead of overlapping with them.
 #[tokio::test(start_paused = true)]
 async fn publications_never_overlap() {
     let mut h = harness();
@@ -336,8 +335,8 @@ async fn publications_never_overlap() {
     assert_eq!(refresh.at - start, Duration::from_millis(50));
 }
 
-/// The update channel holds exactly one value, like Go's `make(chan any, 1)`:
-/// nothing is coalesced, a further send waits for the writer.
+/// The update channel holds exactly one value: nothing is coalesced, and a
+/// further send waits for the writer.
 #[tokio::test(start_paused = true)]
 async fn update_channel_holds_one_value_without_coalescing() {
     let mut h = harness();
@@ -371,8 +370,8 @@ async fn update_channel_holds_one_value_without_coalescing() {
     assert_eq!(h.next_publish().await.value, json!(3));
 }
 
-/// Port of reg `TestClient_Provide_TTLRefreshUsesCurrentValue`, with exact
-/// timing: refreshes every TTL/2 on a grid that updates do not reset.
+/// Refreshes come every TTL/2 with the latest value, on a grid that updates
+/// do not reset.
 #[tokio::test(start_paused = true)]
 async fn refreshes_every_half_ttl_with_latest_value() {
     let mut h = harness();
@@ -423,8 +422,7 @@ async fn slow_refresh_collapses_missed_ticks() {
     }
 }
 
-/// Unlike closing Go's update channel, dropping the sender keeps the register
-/// alive with its last value.
+/// Dropping the sender keeps the register alive with its last value.
 #[tokio::test(start_paused = true)]
 async fn refresh_continues_after_sender_is_dropped() {
     let mut h = harness();
@@ -444,8 +442,7 @@ async fn refresh_continues_after_sender_is_dropped() {
     }
 }
 
-/// Port of reg `TestProviderBatchPolling`: one long poll covers every
-/// provider; requests reach their own receivers.
+/// One long poll covers every provider; requests reach their own receivers.
 #[tokio::test(start_paused = true)]
 async fn one_poll_covers_all_providers() {
     let mut h = harness();
@@ -490,10 +487,10 @@ async fn one_poll_covers_all_providers() {
     assert_eq!(next.wait, Duration::from_millis(500));
     h.client.set_provider_poll_interval(Duration::ZERO);
     next.answer(&[]);
-    assert_eq!(h.next_poll().await.wait, Duration::from_secs(30));
+    assert_eq!(h.next_poll().await.wait, Duration::ZERO);
 }
 
-/// Go delivers with a non-blocking send into a one-slot channel: while a
+/// Requests are delivered without blocking into a one-slot channel: while a
 /// request is unread, newer ones are dropped and polling goes on.
 #[tokio::test(start_paused = true)]
 async fn unread_request_drops_newer_ones() {
@@ -525,7 +522,9 @@ async fn failed_poll_is_retried_after_one_second() {
         .await;
     let failed = h.next_poll().await;
     let failed_at = failed.at;
-    let _ = failed.reply.send(Err(Error::Status(500)));
+    let _ = failed
+        .reply
+        .send(Err(Error::Status(StatusCode::INTERNAL_SERVER_ERROR)));
     let retry = h.next_poll().await;
     assert_eq!(retry.at - failed_at, POLL_RETRY_DELAY);
     drop(retry); // an aborted exchange is a failure too
@@ -535,8 +534,8 @@ async fn failed_poll_is_retried_after_one_second() {
     assert_eq!(h.next_poll().await.at - failed_at, 2 * POLL_RETRY_DELAY);
 }
 
-/// Port of reg `TestClient_Provide_ContextCancel`, plus the aborted
-/// publication, the stopped refreshes and the stopped poller.
+/// Cancellation closes the receiver, aborts the publication in flight, and
+/// stops the refreshes and the poller.
 #[tokio::test(start_paused = true)]
 async fn cancellation_stops_everything() {
     let mut h = harness();
@@ -565,8 +564,8 @@ async fn cancellation_stops_everything() {
     assert!(h.client.shared.lock().poller.is_none());
 }
 
-/// Port of reg `TestProviderBatchPolling_DynamicProviders`: cancelling one
-/// provider leaves the poll in flight alone and drops its name afterwards.
+/// Cancelling one provider leaves the poll in flight alone and drops its name
+/// afterwards.
 #[tokio::test(start_paused = true)]
 async fn poller_outlives_cancelled_providers() {
     let mut h = harness();
@@ -615,8 +614,8 @@ async fn poller_restarts_for_new_provider() {
     }
 }
 
-/// Go aborts the initial publication with the context and still returns the
-/// (soon closed) channels.
+/// Cancellation aborts the initial publication; `provide` still returns the
+/// channels, which close soon.
 #[tokio::test(start_paused = true)]
 async fn cancellation_during_initial_publication() {
     let mut h = harness();
@@ -654,8 +653,7 @@ async fn cancelled_token_publishes_nothing() {
     h.no_publish_for(Duration::from_secs(60)).await;
 }
 
-/// Go holds its client lock during the initial publication, so concurrent
-/// `Provide` calls publish one after another.
+/// Concurrent `provide` calls publish their initial values one after another.
 #[tokio::test(start_paused = true)]
 async fn concurrent_provides_publish_one_at_a_time() {
     let mut h = harness();
@@ -695,14 +693,14 @@ async fn abandoned_provide_releases_name() {
         .await;
 }
 
-/// Ports of the reg factory tests.
+/// `Client::new` accepts absolute `http` and `https` URLs only.
 #[test]
-fn factory_validates_urls_like_go() {
+fn new_accepts_only_http_and_https_urls() {
     for url in [
         "http://localhost:8080",
-        "http://localhost:9090",
         "HTTP://Localhost:8080/",
         "http://127.0.0.1:8080/api/v1",
+        "http://[::1]:8080",
     ] {
         Client::new(url).unwrap_or_else(|error| panic!("{url}: {error}"));
     }
@@ -717,16 +715,13 @@ fn factory_validates_urls_like_go() {
             assert!(matches!(result, Err(Error::TlsUnavailable)), "{url}");
         }
     }
-    assert_eq!(
-        Client::new("not a valid url ://").unwrap_err().to_string(),
-        r#"invalid registry URL: parse "not a valid url ://": first path segment in URL cannot contain colon"#
-    );
-    assert!(matches!(
-        Client::new("not a valid url"),
-        Err(Error::MissingScheme)
-    ));
-    assert!(matches!(Client::new(""), Err(Error::MissingScheme)));
-    // Go reads "localhost" as the scheme of "localhost:8080".
+    for url in ["", "not a valid url", "127.0.0.1:8080", "/registry"] {
+        assert!(
+            matches!(Client::new(url), Err(Error::MissingScheme)),
+            "{url:?}"
+        );
+    }
+    // A URL parser reads "localhost" as the scheme of "localhost:8080".
     let localhost = Client::new("localhost:8080");
     assert!(matches!(localhost, Err(Error::UnsupportedScheme(scheme)) if scheme == "localhost"));
     for url in [
@@ -743,8 +738,20 @@ fn factory_validates_urls_like_go() {
             other => panic!("{url}: {other:?}"),
         }
     }
-    assert!(matches!(
-        Client::new("http://host:port"),
-        Err(Error::InvalidUrl(_))
-    ));
+    let cases = [
+        ("http://host:port", url::ParseError::InvalidPort),
+        ("http://", url::ParseError::EmptyHost),
+        ("http://[::1", url::ParseError::InvalidIpv6Address),
+    ];
+    for (url, expected) in cases {
+        match Client::new(url) {
+            Err(error @ Error::InvalidUrl(source)) => {
+                assert_eq!(source, expected, "{url}");
+                assert_eq!(error.to_string(), "invalid registry URL");
+                let cause = std::error::Error::source(&error).map(ToString::to_string);
+                assert_eq!(cause, Some(expected.to_string()));
+            }
+            other => panic!("{url}: {other:?}"),
+        }
+    }
 }

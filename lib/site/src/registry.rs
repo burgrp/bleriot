@@ -29,7 +29,7 @@ pub(crate) fn connect(url: &str) -> Result<Connection> {
     let client = Client::new(&url)?;
     Ok(Connection {
         provider: Arc::new(client),
-        batch: Arc::new(ProviderClient::new(&url)),
+        batch: Arc::new(ProviderClient::new(&url)?),
         url,
     })
 }
@@ -75,7 +75,7 @@ impl DiagnosticBatchRegistry for ProviderClient {
                     RegisterUpdate {
                         value: update.value,
                         metadata: update.metadata,
-                        ttl: update.ttl,
+                        ttl: Some(update.ttl),
                     },
                 )
             })

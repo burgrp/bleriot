@@ -1,4 +1,5 @@
-//! Provider side of the Registry REST wire protocol (Go `pkg/wire/rest`).
+//! Provider side of the Registry REST API: `PUT /provider` publishes
+//! registers and `GET /provider` takes consumer change requests.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -6,104 +7,112 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::CONTENT_TYPE;
 use reqwest::{StatusCode, Url};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{BoxFuture, Transport};
-use crate::error::chain;
-use crate::{Error, Metadata, Value, goduration, gojson, gourl};
+use crate::{Error, Metadata, Value};
 
-/// One register of a provider publication (Go `wirerest.RegisterUpdate`).
+/// Longest duration the Registry accepts: `i64::MAX` nanoseconds, about 292
+/// years.
+pub(crate) const MAX_DURATION: Duration = Duration::from_nanos(i64::MAX.unsigned_abs());
+
+/// One register of a provider publication.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RegisterUpdate {
     /// The register value; [`Value::Null`] is sent as an explicit `null`.
     pub value: Value,
-    /// Register metadata; an empty map omits the `metadata` key, like Go's
-    /// `omitempty` on a nil or empty map.
+    /// Register metadata; an empty map sends no metadata.
     pub metadata: Metadata,
-    /// Time to live; zero omits the `ttl` key (the Registry then applies its
-    /// default of 10 s).
-    pub ttl: Duration,
+    /// Time to live; with `None` the Registry applies its default of 10 s.
+    pub ttl: Option<Duration>,
 }
 
-/// Provider wire client (Go `wirerest.ProviderClient`): one HTTP request per
-/// call and no retries.
+/// Registry client for single provider requests: one HTTP request per call
+/// and no retries. Clones share one connection pool.
 #[derive(Clone)]
 pub struct ProviderClient {
     inner: Arc<Inner>,
 }
 
 struct Inner {
-    base_url: String,
-    http: Result<reqwest::Client, String>,
+    /// The `provider` endpoint below the Registry URL.
+    endpoint: Url,
+    http: reqwest::Client,
 }
 
-/// Body of `PUT /provider` (Go `ProviderPutRequest`).
+/// Body of `PUT /provider`.
 #[derive(Serialize)]
 struct PutRequest<'a> {
     registers: BTreeMap<&'a str, PutRegister<'a>>,
 }
 
-/// One register of a `PUT /provider` body (Go `ProviderPutRegister`).
+/// One register of a `PUT /provider` body.
 #[derive(Serialize)]
 struct PutRegister<'a> {
-    value: gojson::Sorted<'a>,
-    #[serde(skip_serializing_if = "metadata_is_empty")]
-    metadata: gojson::SortedMap<'a>,
-    /// Go `rest.Duration` text; `None` for a zero TTL (`omitempty`).
+    value: &'a Value,
+    #[serde(skip_serializing_if = "Metadata::is_empty")]
+    metadata: &'a Metadata,
     #[serde(skip_serializing_if = "Option::is_none")]
     ttl: Option<String>,
 }
 
-fn metadata_is_empty(metadata: &gojson::SortedMap<'_>) -> bool {
-    metadata.0.is_empty()
-}
-
 impl<'a> PutRegister<'a> {
-    fn new(value: &'a Value, metadata: &'a Metadata, ttl: Duration) -> Result<Self, Error> {
-        let ttl = match goduration::nanos(ttl) {
-            None => return Err(Error::TtlTooLarge(ttl)),
-            Some(0) => None,
-            Some(_) => Some(goduration::format(ttl)),
-        };
+    fn new(value: &'a Value, metadata: &'a Metadata, ttl: Option<Duration>) -> Result<Self, Error> {
+        if let Some(ttl) = ttl.filter(|ttl| *ttl > MAX_DURATION) {
+            return Err(Error::TtlTooLarge(ttl));
+        }
         Ok(PutRegister {
-            value: gojson::Sorted(value),
-            metadata: gojson::SortedMap(metadata),
-            ttl,
+            value,
+            metadata,
+            ttl: ttl.map(duration_text),
         })
     }
 }
 
-/// Encodes a `PUT /provider` body exactly like Go's `json.Marshal`.
-fn encode_put(registers: BTreeMap<&str, PutRegister<'_>>) -> Result<Vec<u8>, Error> {
-    gojson::to_vec(&PutRequest { registers }).map_err(|error| Error::Marshal(error.to_string()))
+/// Body of a `GET /provider` response.
+#[derive(Deserialize)]
+struct GetResponse {
+    registers: BTreeMap<String, ChangeRequest>,
+}
+
+/// One change request of a `GET /provider` response.
+#[derive(Deserialize)]
+struct ChangeRequest {
+    value: Value,
 }
 
 impl ProviderClient {
-    /// Creates a client for the Registry at `url` (Go `NewProviderClient`).
+    /// Creates a client for the Registry at `url`.
     ///
-    /// One trailing slash is trimmed and requests go to `<url>/provider`. The
-    /// URL is not validated here; a malformed one fails each request.
-    pub fn new(url: &str) -> ProviderClient {
-        ProviderClient {
-            inner: Arc::new(Inner {
-                base_url: url.strip_suffix('/').unwrap_or(url).to_owned(),
-                http: http_client(),
-            }),
-        }
-    }
-
-    /// Publishes several registers with one `PUT /provider` (Go
-    /// `SetRegisters`); only `204 No Content` counts as success.
+    /// `url` must be an absolute `http` or `https` URL; `https` requires the
+    /// `rustls` feature. Requests go to the `provider` path below `url`: both
+    /// `http://host/api` and `http://host/api/` give
+    /// `http://host/api/provider`.
     ///
     /// # Errors
     ///
-    /// [`Error::TtlTooLarge`] before sending, [`Error::CreateRequest`] for a
-    /// malformed URL, [`Error::Request`] for transport failures,
-    /// [`Error::Status`] for any other status, and [`Error::Cancelled`] when
-    /// `cancel` fires first (the request is then aborted).
+    /// [`Error::InvalidUrl`], [`Error::MissingScheme`],
+    /// [`Error::UnsupportedScheme`], [`Error::TlsUnavailable`], or
+    /// [`Error::HttpClient`].
+    pub fn new(url: &str) -> Result<ProviderClient, Error> {
+        let endpoint = provider_endpoint(url)?;
+        let http = http_client().map_err(Error::HttpClient)?;
+        Ok(ProviderClient {
+            inner: Arc::new(Inner { endpoint, http }),
+        })
+    }
+
+    /// Publishes several registers with one `PUT /provider`; only
+    /// `204 No Content` counts as success.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TtlTooLarge`] before sending, [`Error::Request`] for transport
+    /// failures, [`Error::Status`] for any other status, and
+    /// [`Error::Cancelled`] when `cancel` fires first (the request is then
+    /// aborted).
     pub async fn set_registers(
         &self,
         cancel: &CancellationToken,
@@ -116,12 +125,11 @@ impl ProviderClient {
                 Ok((name.as_str(), register))
             })
             .collect::<Result<_, Error>>()?;
-        let body = encode_put(registers)?;
-        let url = self.put_url()?;
-        cancellable(cancel, self.send_put(url, body)).await
+        let body = PutRequest { registers };
+        cancellable(cancel, self.put(&body)).await
     }
 
-    /// Publishes one register (Go `SetRegister`); see [`Self::set_registers`].
+    /// Publishes one register; see [`Self::set_registers`].
     ///
     /// # Errors
     ///
@@ -132,27 +140,29 @@ impl ProviderClient {
         name: &str,
         value: Value,
         metadata: Metadata,
-        ttl: Duration,
+        ttl: Option<Duration>,
     ) -> Result<(), Error> {
         let register = PutRegister::new(&value, &metadata, ttl)?;
-        let body = encode_put(BTreeMap::from([(name, register)]))?;
-        let url = self.put_url()?;
-        cancellable(cancel, self.send_put(url, body)).await
+        let body = PutRequest {
+            registers: BTreeMap::from([(name, register)]),
+        };
+        cancellable(cancel, self.put(&body)).await
     }
 
-    /// Takes pending consumer change requests with `GET /provider` (Go
-    /// `GetChangeRequests`); the Registry forgets the returned requests.
+    /// Takes pending consumer change requests with `GET /provider`; the
+    /// Registry removes the requests that it returns.
     ///
-    /// Without names the requests of all registers are taken. A non-zero
+    /// Without names, the requests of all registers are taken. A non-zero
     /// `wait` long-polls: the Registry answers when a request arrives or the
-    /// wait elapses. No client-side timeout applies.
+    /// wait elapses. A `wait` longer than the Registry accepts is clamped. No
+    /// client-side timeout applies.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidBaseUrl`] for a malformed URL, [`Error::Request`],
-    /// [`Error::Status`] unless `200 OK`, [`Error::Decode`] for a body that
-    /// is not a change-request response, and [`Error::Cancelled`].
-    pub async fn get_change_requests<I, S>(
+    /// [`Error::Request`] for transport failures, [`Error::Status`] unless
+    /// `200 OK`, [`Error::Decode`] for a body that is not a change-request
+    /// response, and [`Error::Cancelled`].
+    pub async fn take_change_requests<I, S>(
         &self,
         cancel: &CancellationToken,
         names: I,
@@ -162,104 +172,77 @@ impl ProviderClient {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let url = self.change_requests_url(names, wait)?;
-        cancellable(cancel, self.send_get(url)).await
+        let url = self.change_requests_url(names, wait);
+        cancellable(cancel, self.get(url)).await
     }
 
-    /// Takes the pending change request of one register (Go
-    /// `GetChangeRequest`); `None` when there is none. Unlike Go, a `null`
-    /// request is `Some(Value::Null)` rather than indistinguishable from none.
+    /// Takes the pending change request of one register; `None` when there is
+    /// none. A request for `null` is `Some(Value::Null)`.
     ///
     /// # Errors
     ///
-    /// As for [`Self::get_change_requests`].
-    pub async fn get_change_request(
+    /// As for [`Self::take_change_requests`].
+    pub async fn take_change_request(
         &self,
         cancel: &CancellationToken,
         name: &str,
         wait: Duration,
     ) -> Result<Option<Value>, Error> {
-        let mut requests = self.get_change_requests(cancel, [name], wait).await?;
+        let mut requests = self.take_change_requests(cancel, [name], wait).await?;
         Ok(requests.remove(name))
     }
 
-    /// Fails if the HTTP client could not be built.
-    pub(crate) fn check_http(&self) -> Result<(), Error> {
-        self.http().map(drop)
-    }
-
-    fn http(&self) -> Result<&reqwest::Client, Error> {
-        self.inner
-            .http
-            .as_ref()
-            .map_err(|error| Error::CreateRequest(format!("HTTP client: {error}")))
-    }
-
-    /// `<base>/provider`, as Go's `http.NewRequest` parses it.
-    fn put_url(&self) -> Result<Url, Error> {
-        let raw = format!("{}/provider", self.inner.base_url);
-        let mut url = Url::parse(&raw)
-            .map_err(|error| Error::CreateRequest(format!("parse {raw:?}: {error}")))?;
-        url.set_fragment(None);
-        Ok(url)
-    }
-
-    /// `<base>/provider` with `name` parameters and the `wait` duration added
-    /// to any query of the base URL, encoded like Go's `url.Values`.
-    fn change_requests_url<I, S>(&self, names: I, wait: Duration) -> Result<Url, Error>
+    /// The endpoint with a `name` parameter for each name, and a `wait`
+    /// parameter unless `wait` is zero.
+    fn change_requests_url<I, S>(&self, names: I, wait: Duration) -> Url
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let raw = format!("{}/provider", self.inner.base_url);
-        let mut url = Url::parse(&raw)
-            .map_err(|error| Error::InvalidBaseUrl(format!("parse {raw:?}: {error}")))?;
-        let mut query = gourl::parse_query(url.query().unwrap_or_default());
-        for name in names {
-            let name = name.as_ref().as_bytes().to_vec();
-            query.entry(b"name".to_vec()).or_default().push(name);
+        let mut url = self.inner.endpoint.clone();
+        {
+            let mut query = url.query_pairs_mut();
+            for name in names {
+                query.append_pair("name", name.as_ref());
+            }
+            if !wait.is_zero() {
+                query.append_pair("wait", &duration_text(wait.min(MAX_DURATION)));
+            }
         }
-        if !wait.is_zero() {
-            query.insert(
-                b"wait".to_vec(),
-                vec![goduration::format(wait).into_bytes()],
-            );
+        if url.query() == Some("") {
+            url.set_query(None);
         }
-        let encoded = gourl::encode_query(&query);
-        url.set_query(Some(encoded.as_str()).filter(|query| !query.is_empty()));
-        url.set_fragment(None);
-        Ok(url)
+        url
     }
 
-    async fn send_put(&self, url: Url, body: Vec<u8>) -> Result<(), Error> {
+    async fn put(&self, body: &PutRequest<'_>) -> Result<(), Error> {
         let response = self
-            .http()?
-            .put(url)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body)
+            .inner
+            .http
+            .put(self.inner.endpoint.clone())
+            .json(body)
             .send()
             .await
-            .map_err(|error| Error::Request(chain(&error)))?;
+            .map_err(Error::Request)?;
         match response.status() {
             StatusCode::NO_CONTENT => Ok(()),
-            status => Err(Error::Status(status.as_u16())),
+            status => Err(Error::Status(status)),
         }
     }
 
-    async fn send_get(&self, url: Url) -> Result<BTreeMap<String, Value>, Error> {
+    async fn get(&self, url: Url) -> Result<BTreeMap<String, Value>, Error> {
         let response = self
-            .http()?
+            .inner
+            .http
             .get(url)
             .send()
             .await
-            .map_err(|error| Error::Request(chain(&error)))?;
-        if response.status() != StatusCode::OK {
-            return Err(Error::Status(response.status().as_u16()));
+            .map_err(Error::Request)?;
+        let status = response.status();
+        if status != StatusCode::OK {
+            return Err(Error::Status(status));
         }
-        let body = response
-            .bytes()
-            .await
-            .map_err(|error| Error::Decode(chain(&error)))?;
+        let body = response.bytes().await.map_err(Error::Request)?;
         decode_change_requests(&body)
     }
 }
@@ -267,7 +250,7 @@ impl ProviderClient {
 impl fmt::Debug for ProviderClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProviderClient")
-            .field("base_url", &self.inner.base_url)
+            .field("endpoint", &self.inner.endpoint.as_str())
             .finish_non_exhaustive()
     }
 }
@@ -281,9 +264,11 @@ impl Transport for ProviderClient {
         ttl: Duration,
     ) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
-            let register = PutRegister::new(value, metadata, ttl)?;
-            let body = encode_put(BTreeMap::from([(name, register)]))?;
-            self.send_put(self.put_url()?, body).await
+            let register = PutRegister::new(value, metadata, Some(ttl))?;
+            let body = PutRequest {
+                registers: BTreeMap::from([(name, register)]),
+            };
+            self.put(&body).await
         })
     }
 
@@ -292,14 +277,34 @@ impl Transport for ProviderClient {
         names: &'a [String],
         wait: Duration,
     ) -> BoxFuture<'a, Result<BTreeMap<String, Value>, Error>> {
-        Box::pin(async move { self.send_get(self.change_requests_url(names, wait)?).await })
+        Box::pin(self.get(self.change_requests_url(names, wait)))
     }
 }
 
-/// Builds the HTTP client with the connection settings of Go's
-/// `http.DefaultTransport` and no overall request timeout, so long polls are
-/// never cut short. Proxy environment variables are ignored.
-fn http_client() -> Result<reqwest::Client, String> {
+/// Parses the Registry URL and returns its `provider` endpoint.
+fn provider_endpoint(url: &str) -> Result<Url, Error> {
+    let mut url = match Url::parse(url) {
+        Ok(url) => url,
+        Err(url::ParseError::RelativeUrlWithoutBase) => return Err(Error::MissingScheme),
+        Err(error) => return Err(Error::InvalidUrl(error)),
+    };
+    match url.scheme() {
+        "https" if !cfg!(feature = "rustls") => return Err(Error::TlsUnavailable),
+        "http" | "https" => {}
+        scheme => return Err(Error::UnsupportedScheme(scheme.to_owned())),
+    }
+    let base = url.path();
+    let path = format!("{}/provider", base.strip_suffix('/').unwrap_or(base));
+    url.set_path(&path);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+/// Builds the HTTP client: a 30 s connect timeout, TCP keepalive, and at most
+/// two idle connections per host, kept for 90 s. No overall request timeout
+/// applies, so long polls are never cut short, and proxy environment
+/// variables are ignored.
+fn http_client() -> reqwest::Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(30))
@@ -311,7 +316,31 @@ fn http_client() -> Result<reqwest::Client, String> {
         .pool_max_idle_per_host(2);
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
     let builder = builder.tcp_user_timeout(None);
-    builder.build().map_err(|error| chain(&error))
+    builder.build()
+}
+
+/// Formats `duration` in the largest unit that keeps it exact: `30s`,
+/// `1500ms`, or `250ns`. The Registry parses durations with Go's
+/// `time.ParseDuration`, which accepts all three forms.
+fn duration_text(duration: Duration) -> String {
+    let subsec_nanos = duration.subsec_nanos();
+    if subsec_nanos == 0 {
+        format!("{}s", duration.as_secs())
+    } else if subsec_nanos.is_multiple_of(1_000_000) {
+        format!("{}ms", duration.as_millis())
+    } else {
+        format!("{}ns", duration.as_nanos())
+    }
+}
+
+/// Decodes the body of a `GET /provider` response.
+fn decode_change_requests(body: &[u8]) -> Result<BTreeMap<String, Value>, Error> {
+    let response: GetResponse = serde_json::from_slice(body).map_err(Error::Decode)?;
+    Ok(response
+        .registers
+        .into_iter()
+        .map(|(name, request)| (name, request.value))
+        .collect())
 }
 
 /// Runs `operation` unless `cancel` fires first, which drops (aborts) it.
@@ -326,83 +355,12 @@ async fn cancellable<T>(
     }
 }
 
-/// Decodes a `GET /provider` body like Go's `json.Decoder` filling a
-/// `ProviderGetResponse`: only the first JSON value is read, `null` stands for
-/// an empty object, a missing `value` is `null`, and field names also match
-/// ASCII case-insensitively.
-fn decode_change_requests(body: &[u8]) -> Result<BTreeMap<String, Value>, Error> {
-    let document = match serde_json::Deserializer::from_slice(body)
-        .into_iter::<Value>()
-        .next()
-    {
-        Some(Ok(document)) => document,
-        Some(Err(error)) => return Err(Error::Decode(error.to_string())),
-        None => return Err(Error::Decode("EOF".into())),
-    };
-    let registers = match document {
-        Value::Null => return Ok(BTreeMap::new()),
-        Value::Object(mut fields) => match take_field(&mut fields, "registers") {
-            None | Some(Value::Null) => return Ok(BTreeMap::new()),
-            Some(Value::Object(registers)) => registers,
-            Some(other) => return Err(mismatch(&other, "the registers object")),
-        },
-        other => return Err(mismatch(&other, "the response object")),
-    };
-    registers
-        .into_iter()
-        .map(|(name, register)| match register {
-            Value::Null => Ok((name, Value::Null)),
-            Value::Object(mut fields) => {
-                let value = take_field(&mut fields, "value").unwrap_or(Value::Null);
-                Ok((name, value))
-            }
-            other => Err(mismatch(&other, &format!("register {name:?}"))),
-        })
-        .collect()
-}
-
-/// Removes field `name`, preferring an exact key over a case-insensitive one.
-fn take_field(fields: &mut Metadata, name: &str) -> Option<Value> {
-    if let Some(value) = fields.remove(name) {
-        return Some(value);
-    }
-    let key = fields
-        .keys()
-        .find(|key| key.eq_ignore_ascii_case(name))?
-        .clone();
-    fields.remove(&key)
-}
-
-fn mismatch(value: &Value, target: &str) -> Error {
-    let kind = match value {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    };
-    Error::Decode(format!("cannot unmarshal {kind} into {target}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    fn body(updates: &BTreeMap<String, RegisterUpdate>) -> String {
-        let registers = updates
-            .iter()
-            .map(|(name, update)| {
-                let register =
-                    PutRegister::new(&update.value, &update.metadata, update.ttl).unwrap();
-                (name.as_str(), register)
-            })
-            .collect();
-        String::from_utf8(encode_put(registers).unwrap()).unwrap()
-    }
-
-    fn update(value: Value, metadata: Value, ttl: Duration) -> RegisterUpdate {
+    fn update(value: Value, metadata: Value, ttl: Option<Duration>) -> RegisterUpdate {
         let Value::Object(metadata) = metadata else {
             panic!("metadata must be an object")
         };
@@ -413,97 +371,97 @@ mod tests {
         }
     }
 
-    /// Port of reg `TestPutRegisters_MarshalExplicitNullValue` (provider case).
-    #[test]
-    fn null_value_is_explicit() {
-        let updates = BTreeMap::from([("temp".to_owned(), RegisterUpdate::default())]);
-        assert_eq!(body(&updates), r#"{"registers":{"temp":{"value":null}}}"#);
+    /// The `PUT /provider` body for `updates`, as a JSON value.
+    fn body(updates: &BTreeMap<String, RegisterUpdate>) -> Value {
+        let registers = updates
+            .iter()
+            .map(|(name, update)| {
+                let register =
+                    PutRegister::new(&update.value, &update.metadata, update.ttl).unwrap();
+                (name.as_str(), register)
+            })
+            .collect();
+        serde_json::to_value(PutRequest { registers }).unwrap()
     }
 
-    /// Metadata and TTL are omitted when empty or zero, like Go's `omitempty`;
-    /// diagnostics rely on sending updates without metadata.
     #[test]
-    fn metadata_and_ttl_are_omitted_when_empty() {
-        let first = BTreeMap::from([(
-            "diag.hub.main.schema.version".to_owned(),
-            update(
-                json!(10),
-                json!({"type": "int", "readOnly": true}),
-                Duration::from_secs(30),
-            ),
-        )]);
-        assert_eq!(
-            body(&first),
-            r#"{"registers":{"diag.hub.main.schema.version":{"value":10,"metadata":{"readOnly":true,"type":"int"},"ttl":"30s"}}}"#
-        );
-        let later = BTreeMap::from([(
-            "diag.hub.main.schema.version".to_owned(),
-            update(json!(10), json!({}), Duration::from_secs(30)),
-        )]);
-        assert_eq!(
-            body(&later),
-            r#"{"registers":{"diag.hub.main.schema.version":{"value":10,"ttl":"30s"}}}"#
-        );
-        let no_ttl = BTreeMap::from([(
-            "a".to_owned(),
-            update(json!("x"), json!({}), Duration::ZERO),
-        )]);
-        assert_eq!(body(&no_ttl), r#"{"registers":{"a":{"value":"x"}}}"#);
-    }
-
-    /// Byte-for-byte output of Go's `json.Marshal(ProviderPutRequest)` (reg
-    /// v1.0.15) for the same registers: sorted keys, Go float format, HTML
-    /// escaping, and Go duration text.
-    #[test]
-    fn batch_body_matches_go() {
+    fn put_body_holds_value_metadata_and_ttl() {
         let updates = BTreeMap::from([
             (
-                "b<&>".to_owned(),
+                "temp".to_owned(),
                 update(
-                    json!({"z": 1, "a": [{"y": 2, "b": 3.0}], "s": "x<y"}),
-                    json!({"unit": "°C", "tag": 7}),
-                    Duration::from_millis(1500),
+                    json!({"celsius": 25.5, "sensors": [1, 2]}),
+                    json!({"unit": "°C", "readOnly": true}),
+                    Some(Duration::from_millis(1500)),
                 ),
             ),
-            (
-                "a".to_owned(),
-                update(json!(3.0), json!({}), Duration::from_secs(90 * 60)),
-            ),
-            (
-                "c".to_owned(),
-                update(
-                    json!([true, false, null, 1e21, 1e-7, -0.5]),
-                    json!({}),
-                    Duration::from_micros(1),
-                ),
-            ),
+            ("bare".to_owned(), update(json!("x"), json!({}), None)),
+            ("null".to_owned(), RegisterUpdate::default()),
         ]);
         assert_eq!(
             body(&updates),
-            concat!(
-                r#"{"registers":{"a":{"value":3,"ttl":"1h30m0s"},"#,
-                r#""b\u003c\u0026\u003e":{"value":{"a":[{"b":3,"y":2}],"s":"x\u003cy","z":1},"#,
-                r#""metadata":{"tag":7,"unit":"°C"},"ttl":"1.5s"},"#,
-                r#""c":{"value":[true,false,null,1e+21,1e-7,-0.5],"ttl":"1µs"}}}"#
-            )
+            json!({"registers": {
+                "temp": {
+                    "value": {"celsius": 25.5, "sensors": [1, 2]},
+                    "metadata": {"unit": "°C", "readOnly": true},
+                    "ttl": "1500ms",
+                },
+                "bare": {"value": "x"},
+                "null": {"value": null},
+            }})
+        );
+    }
+
+    /// The body is serde_json's compact output: no metadata key for empty
+    /// metadata, and an explicit `null` value.
+    #[test]
+    fn put_body_text() {
+        let value = Value::Null;
+        let metadata = Metadata::new();
+        let register = PutRegister::new(&value, &metadata, Some(Duration::from_secs(30))).unwrap();
+        let body = PutRequest {
+            registers: BTreeMap::from([("temp", register)]),
+        };
+        assert_eq!(
+            serde_json::to_string(&body).unwrap(),
+            r#"{"registers":{"temp":{"value":null,"ttl":"30s"}}}"#
         );
     }
 
     #[test]
-    fn ttl_beyond_go_range_is_rejected() {
+    fn ttl_longer_than_the_registry_accepts_is_rejected() {
         let value = Value::Null;
         let metadata = Metadata::new();
-        let ttl = Duration::from_secs(300 * 365 * 86_400);
+        let longest = PutRegister::new(&value, &metadata, Some(MAX_DURATION)).unwrap();
+        assert_eq!(longest.ttl.as_deref(), Some("9223372036854775807ns"));
+        let ttl = MAX_DURATION + Duration::from_nanos(1);
         assert!(matches!(
-            PutRegister::new(&value, &metadata, ttl),
+            PutRegister::new(&value, &metadata, Some(ttl)),
             Err(Error::TtlTooLarge(rejected)) if rejected == ttl
         ));
     }
 
     #[test]
-    fn change_requests_decode_like_go() {
+    fn durations_use_the_largest_exact_unit() {
+        let cases = [
+            (Duration::ZERO, "0s"),
+            (Duration::from_secs(30), "30s"),
+            (Duration::from_secs(90 * 60), "5400s"),
+            (Duration::from_millis(1), "1ms"),
+            (Duration::from_millis(1500), "1500ms"),
+            (Duration::from_micros(500), "500000ns"),
+            (Duration::from_nanos(1), "1ns"),
+            (Duration::from_nanos(1_000_000_001), "1000000001ns"),
+        ];
+        for (duration, expected) in cases {
+            assert_eq!(duration_text(duration), expected, "{duration:?}");
+        }
+    }
+
+    #[test]
+    fn change_requests_decode() {
         let decoded = decode_change_requests(
-            br#"{"registers":{"a":{"value":1},"b":{},"c":null,"d":{"Value":"x"},"e":{"value":null}}} trailing"#,
+            b"{\"registers\":{\"a\":{\"value\":1},\"b\":{\"value\":null},\"c\":{\"value\":{\"x\":[true]}}}}\n",
         )
         .unwrap();
         assert_eq!(
@@ -511,30 +469,23 @@ mod tests {
             BTreeMap::from([
                 ("a".to_owned(), json!(1)),
                 ("b".to_owned(), Value::Null),
-                ("c".to_owned(), Value::Null),
-                ("d".to_owned(), json!("x")),
-                ("e".to_owned(), Value::Null),
+                ("c".to_owned(), json!({"x": [true]})),
             ])
         );
-        for empty in [
-            &b"null"[..],
-            b"{}",
-            br#"{"registers":null}"#,
-            br#"{"Registers":{}}"#,
-        ] {
-            assert_eq!(decode_change_requests(empty).unwrap(), BTreeMap::new());
-        }
         assert_eq!(
-            decode_change_requests(br#"{"REGISTERS":{"a":{"value":2}}}"#).unwrap(),
-            BTreeMap::from([("a".to_owned(), json!(2))])
+            decode_change_requests(br#"{"registers":{}}"#).unwrap(),
+            BTreeMap::new()
         );
         for invalid in [
             &b""[..],
-            b"  ",
+            b"null",
             b"[]",
-            b"5",
+            b"{}",
+            br#"{"registers":null}"#,
             br#"{"registers":[]}"#,
             br#"{"registers":{"a":5}}"#,
+            br#"{"registers":{"a":{}}}"#,
+            br#"{"registers":{}} trailing"#,
             b"{",
         ] {
             assert!(
@@ -546,10 +497,9 @@ mod tests {
     }
 
     #[test]
-    fn change_request_url_matches_go() {
-        let client = ProviderClient::new("http://registry:8080/");
-        let url =
-            |names: &[&str], wait| client.change_requests_url(names, wait).unwrap().to_string();
+    fn change_requests_url_carries_names_and_wait() {
+        let client = ProviderClient::new("http://registry:8080/").unwrap();
+        let url = |names: &[&str], wait| client.change_requests_url(names, wait).to_string();
         assert_eq!(url(&[], Duration::ZERO), "http://registry:8080/provider");
         assert_eq!(
             url(&["temp", "humidity"], Duration::ZERO),
@@ -560,47 +510,35 @@ mod tests {
             "http://registry:8080/provider?name=a+b&name=x%26y&wait=30s"
         );
         assert_eq!(
-            url(&["temp"], Duration::from_micros(500)),
-            "http://registry:8080/provider?name=temp&wait=500%C2%B5s"
+            url(&[], Duration::from_micros(500)),
+            "http://registry:8080/provider?wait=500000ns"
         );
-        // Go keeps (and re-sorts) parameters already present in the base URL,
-        // which here swallowed the "/provider" suffix.
-        let client = ProviderClient::new("http://registry/api?wait=5s&z=1");
         assert_eq!(
-            client
-                .change_requests_url(["t"], Duration::from_secs(1))
-                .unwrap()
-                .to_string(),
-            "http://registry/api?name=t&wait=1s&z=1%2Fprovider"
-        );
-        // A fragment in the base URL swallows the suffix too; it is never sent.
-        let client = ProviderClient::new("http://registry/#frag");
-        assert_eq!(
-            client
-                .change_requests_url(["t"], Duration::ZERO)
-                .unwrap()
-                .to_string(),
-            "http://registry/?name=t"
+            url(&["t"], Duration::MAX),
+            "http://registry:8080/provider?name=t&wait=9223372036854775807ns"
         );
     }
 
-    /// Port of reg `TestProviderClient_BaseURLTrimming`.
     #[test]
-    fn one_trailing_slash_is_trimmed() {
+    fn endpoint_is_the_provider_path_below_the_url() {
+        let endpoint = |url: &str| ProviderClient::new(url).unwrap().inner.endpoint.to_string();
+        for url in ["http://example.com", "http://example.com/"] {
+            assert_eq!(endpoint(url), "http://example.com/provider");
+        }
+        for url in ["http://example.com/api/v1", "http://example.com/api/v1/"] {
+            assert_eq!(endpoint(url), "http://example.com/api/v1/provider");
+        }
         assert_eq!(
-            ProviderClient::new("http://example.com/").inner.base_url,
-            "http://example.com"
+            endpoint("http://example.com/#top"),
+            "http://example.com/provider"
         );
+        // A query of the Registry URL is kept; change requests add to it.
+        let client = ProviderClient::new("http://example.com/api?key=1").unwrap();
         assert_eq!(
-            ProviderClient::new("http://example.com//").inner.base_url,
-            "http://example.com/"
-        );
-        assert_eq!(
-            ProviderClient::new("http://example.com/api/v1")
-                .put_url()
-                .unwrap()
-                .as_str(),
-            "http://example.com/api/v1/provider"
+            client
+                .change_requests_url(["t"], Duration::from_secs(1))
+                .to_string(),
+            "http://example.com/api/provider?key=1&name=t&wait=1s"
         );
     }
 }

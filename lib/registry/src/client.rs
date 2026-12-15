@@ -1,10 +1,10 @@
-//! Channel-based provider client (Go `pkg/client/rest` and `pkg/client/factory`).
+//! Channel-based provider client: publishes registers, refreshes their TTL,
+//! and delivers consumer change requests.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -12,7 +12,8 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::time::{self, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Error, Metadata, ProviderClient, Value, goduration, gourl};
+use crate::wire::MAX_DURATION;
+use crate::{Error, Metadata, ProviderClient, Value};
 
 /// Default long-poll wait of the change-request poller.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(30);
@@ -44,7 +45,8 @@ pub(crate) trait Transport: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<BTreeMap<String, Value>, Error>>;
 }
 
-/// Registry client (Go `client.Client` from `clientfactory.NewClient`).
+/// Registry client that keeps provided registers alive: it publishes them,
+/// refreshes their TTL, and delivers consumer change requests.
 ///
 /// Clones share their providers. All providers of a client share one
 /// change-request poller, which long-polls the Registry for every provided
@@ -57,20 +59,19 @@ pub struct Client {
 struct Shared {
     transport: Box<dyn Transport>,
     state: Mutex<State>,
-    /// Serializes `provide` calls across their initial publication, as Go
-    /// holds its client mutex during it.
+    /// Serializes `provide` calls across their initial publication, so that a
+    /// burst of new providers publishes one register at a time.
     provide_gate: tokio::sync::Mutex<()>,
-    /// Long-poll wait in nanoseconds; zero selects the default.
-    poll_interval: AtomicU64,
     /// Signals the poller that a provider joined while a poll was in flight.
     names_changed: tokio::sync::Notify,
 }
 
-#[derive(Default)]
 struct State {
     providers: HashMap<String, Provider>,
     poller: Option<Poller>,
     next_id: u64,
+    /// How long each change-request poll waits on the Registry.
+    poll_interval: Duration,
 }
 
 /// A provided register as seen by the poller.
@@ -86,64 +87,59 @@ struct Poller {
 }
 
 impl Client {
-    /// Creates a client for the Registry at `url` (Go `clientfactory.NewClient`).
+    /// Creates a client for the Registry at `url`.
     ///
-    /// `url` is validated like Go's `url.Parse` and must use `http` or
-    /// `https`; `https` requires the `rustls` feature. Requests go to
-    /// `<url>/provider` with one trailing slash of `url` trimmed.
+    /// `url` must be an absolute `http` or `https` URL; `https` requires the
+    /// `rustls` feature. Requests go to the `provider` path below `url`, as
+    /// for [`ProviderClient::new`].
     ///
     /// # Errors
     ///
     /// [`Error::InvalidUrl`], [`Error::MissingScheme`],
-    /// [`Error::UnsupportedScheme`], or [`Error::TlsUnavailable`].
+    /// [`Error::UnsupportedScheme`], [`Error::TlsUnavailable`], or
+    /// [`Error::HttpClient`].
     pub fn new(url: &str) -> Result<Client, Error> {
-        let scheme = gourl::parse_scheme(url).map_err(Error::InvalidUrl)?;
-        match scheme.as_str() {
-            "https" if !cfg!(feature = "rustls") => return Err(Error::TlsUnavailable),
-            "http" | "https" => {}
-            "" => return Err(Error::MissingScheme),
-            _ => return Err(Error::UnsupportedScheme(scheme)),
-        }
-        let wire = ProviderClient::new(url);
-        wire.check_http()?;
-        Ok(Client::with_transport(wire))
+        ProviderClient::new(url).map(Client::with_transport)
     }
 
     pub(crate) fn with_transport(transport: impl Transport) -> Client {
         Client {
             shared: Arc::new(Shared {
                 transport: Box::new(transport),
-                state: Mutex::default(),
+                state: Mutex::new(State {
+                    providers: HashMap::new(),
+                    poller: None,
+                    next_id: 0,
+                    poll_interval: DEFAULT_POLL_INTERVAL,
+                }),
                 provide_gate: tokio::sync::Mutex::new(()),
-                poll_interval: AtomicU64::new(0),
                 names_changed: tokio::sync::Notify::new(),
             }),
         }
     }
 
-    /// Sets how long each change-request poll waits on the Registry (Go
-    /// `Client.ProviderPollInterval`). Zero restores the default of 30 s. The
-    /// value applies from the next poll.
+    /// Sets how long each change-request poll waits on the Registry for a
+    /// request; the default is 30 s. The value applies from the next poll.
+    /// With zero, the Registry answers each poll at once, so the poller polls
+    /// without pause.
     pub fn set_provider_poll_interval(&self, interval: Duration) {
-        let nanos = u64::try_from(interval.as_nanos()).unwrap_or(u64::MAX);
-        self.shared.poll_interval.store(nanos, Ordering::Relaxed);
+        self.shared.lock().poll_interval = interval;
     }
 
-    /// Provides register `name` (Go `Client.Provide`).
+    /// Provides register `name`.
     ///
-    /// Publishes `value`, `metadata` and `ttl` before returning; like in Go, a
-    /// failed initial publication is ignored and concurrent calls publish one
+    /// Publishes `value`, `metadata` and `ttl` before returning; a failed
+    /// initial publication is only logged, and concurrent calls publish one
     /// at a time. A background task then publishes each value received through
     /// the returned sender and refreshes the register every `ttl / 2` with the
     /// latest value (metadata and TTL never change). Publications of a
     /// register never overlap; failed ones are not retried. Consumer change
     /// requests arrive on the returned receiver.
     ///
-    /// Both channels hold one value, like Go's buffered channels. A send waits
-    /// while a value is already queued behind an in-flight publication (the
-    /// client coalesces nothing), and a change request is dropped while the
-    /// previous one is unread. Dropping the sender keeps refreshing the last
-    /// value.
+    /// Both channels have a capacity of one. A send waits while a value is
+    /// already queued behind an in-flight publication (the client coalesces
+    /// nothing), and a change request is dropped while the previous one is
+    /// unread. Dropping the sender keeps refreshing the last value.
     ///
     /// Cancelling `cancel` aborts any in-flight publication and stops the
     /// task; the receiver then closes after queued requests, at which point
@@ -153,8 +149,8 @@ impl Client {
     /// # Errors
     ///
     /// [`Error::InvalidTtl`] when `ttl / 2` is zero, [`Error::TtlTooLarge`]
-    /// beyond Go's maximum duration, and [`Error::DuplicateProvider`] while
-    /// this client already provides `name`.
+    /// when `ttl` is longer than the Registry accepts, and
+    /// [`Error::DuplicateProvider`] while this client already provides `name`.
     pub async fn provide(
         &self,
         cancel: CancellationToken,
@@ -166,7 +162,7 @@ impl Client {
         if (ttl / 2).is_zero() {
             return Err(Error::InvalidTtl);
         }
-        if goduration::nanos(ttl).is_none() {
+        if ttl > MAX_DURATION {
             return Err(Error::TtlTooLarge(ttl));
         }
         let _serial = self.shared.provide_gate.lock().await;
@@ -207,10 +203,7 @@ impl Shared {
     }
 
     fn poll_interval(&self) -> Duration {
-        match self.poll_interval.load(Ordering::Relaxed) {
-            0 => DEFAULT_POLL_INTERVAL,
-            nanos => Duration::from_nanos(nanos),
-        }
+        self.lock().poll_interval
     }
 
     /// Starts the change-request poller, or tells the running one that a
@@ -317,7 +310,7 @@ impl Drop for Registration {
 }
 
 /// Publishes value updates and TTL refreshes of one provider, one at a time,
-/// until `cancel` fires (Go `handleProviderWrites` plus its cleanup).
+/// until `cancel` fires.
 async fn serve_provider(
     registration: Registration,
     cancel: CancellationToken,
@@ -329,8 +322,8 @@ async fn serve_provider(
     let transport = &*registration.shared.transport;
     let name = registration.name.as_str();
     let period = ttl / 2;
-    // Like a Go ticker: first tick one period after the initial publication;
-    // ticks missed during a slow publication collapse into one.
+    // The first refresh comes one period after the initial publication; ticks
+    // missed during a slow publication collapse into one.
     let mut refresh = time::interval_at(Instant::now() + period, period);
     refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut updates_open = true;
@@ -368,14 +361,18 @@ async fn publish(
         () = cancel.cancelled() => {}
         result = transport.publish(name, value, metadata, ttl) => {
             if let Err(error) = result {
-                tracing::debug!(register = name, %error, "registry publication failed");
+                tracing::debug!(
+                    register = name,
+                    error = &error as &dyn std::error::Error,
+                    "registry publication failed"
+                );
             }
         }
     }
 }
 
-/// The shared change-request poller (Go `providerBatchPoller`): one long poll
-/// for all providers at a time, retried one second after any failure.
+/// The shared change-request poller: one long poll for all providers at a
+/// time, retried one second after any failure.
 ///
 /// A provider that joins while a poll is in flight starts a new poll for all
 /// names after [`NAMES_DEBOUNCE`]. The outdated poll is not cancelled: the
@@ -413,7 +410,10 @@ async fn poll_change_requests(shared: Arc<Shared>, id: u64, stop: CancellationTo
         match result {
             Ok(requests) => shared.deliver(requests),
             Err(error) => {
-                tracing::debug!(%error, "registry change-request poll failed; retrying in 1s");
+                tracing::debug!(
+                    error = &error as &dyn std::error::Error,
+                    "registry change-request poll failed; retrying in 1s"
+                );
                 tokio::select! {
                     biased;
                     () = stop.cancelled() => return,

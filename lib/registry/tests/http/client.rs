@@ -1,6 +1,5 @@
-//! `Client` end to end over HTTP: ports of reg v1.0.15
-//! `pkg/client/rest/provider_test.go` and `provider_batch_test.go`, plus
-//! long-poll delivery, a slow Registry, retries and cancellation.
+//! `Client` end to end over HTTP: publication, refreshes, batched long-poll
+//! delivery of change requests, a slow Registry, retries and cancellation.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,8 +26,8 @@ async fn recv(requests: &mut mpsc::Receiver<Value>) -> Option<Value> {
         .expect("receiver neither yielded nor closed")
 }
 
-/// Port of `TestClient_Provide_InitialValue`: the initial PUT is complete
-/// when `provide` returns, then the long poll starts.
+/// The initial PUT is complete when `provide` returns, then the long poll
+/// starts.
 #[tokio::test]
 async fn initial_publication_and_first_long_poll() {
     let mut registry = FakeRegistry::start().await;
@@ -52,8 +51,8 @@ async fn initial_publication_and_first_long_poll() {
     );
     assert_eq!(put.header("content-type"), Some("application/json"));
     assert_eq!(
-        put.body_text(),
-        r#"{"registers":{"temp":{"value":25.5,"metadata":{"unit":"C"},"ttl":"10s"}}}"#
+        put.json(),
+        json!({"registers": {"temp": {"value": 25.5, "metadata": {"unit": "C"}, "ttl": "10s"}}})
     );
     let get = registry.next_get().await;
     assert_eq!(
@@ -63,7 +62,7 @@ async fn initial_publication_and_first_long_poll() {
     cancel.cancel();
 }
 
-/// Port of `TestClient_Provide_Updates`.
+/// Each value sent through the update channel is published.
 #[tokio::test]
 async fn updates_are_published() {
     let mut registry = FakeRegistry::start().await;
@@ -82,13 +81,13 @@ async fn updates_are_published() {
     registry.next_put().await;
     updates.send(json!(26.0)).await.unwrap();
     assert_eq!(
-        registry.next_put().await.body_text(),
-        r#"{"registers":{"temp":{"value":26,"ttl":"10s"}}}"#
+        registry.next_put().await.json(),
+        json!({"registers": {"temp": {"value": 26.0, "ttl": "10s"}}})
     );
     updates.send(Value::Null).await.unwrap();
     assert_eq!(
-        registry.next_put().await.body_text(),
-        r#"{"registers":{"temp":{"value":null,"ttl":"10s"}}}"#
+        registry.next_put().await.json(),
+        json!({"registers": {"temp": {"value": null, "ttl": "10s"}}})
     );
     cancel.cancel();
 }
@@ -123,8 +122,8 @@ async fn change_requests_arrive_through_the_long_poll() {
     cancel.cancel();
 }
 
-/// Port of `TestClient_Provide_ChangeRequests` (a server answering every
-/// poll at once with a request).
+/// A change request reaches the receiver from a Registry that answers every
+/// poll at once.
 #[tokio::test]
 async fn change_request_from_immediate_answer() {
     let server = Server::start(|request, _gone| async move {
@@ -150,8 +149,7 @@ async fn change_request_from_immediate_answer() {
     cancel.cancel();
 }
 
-/// Port of `TestClient_Provide_TTLRefreshUsesCurrentValue`, scaled down:
-/// refreshes every TTL/2 carry the latest value.
+/// Refreshes every TTL/2 carry the latest value.
 #[tokio::test]
 async fn refresh_republishes_latest_value() {
     let mut registry = FakeRegistry::start().await;
@@ -167,14 +165,14 @@ async fn refresh_republishes_latest_value() {
     updates.send(json!(30.0)).await.unwrap();
     assert_eq!(
         registry.next_put().await.json()["registers"]["temp"]["value"],
-        json!(30)
+        json!(30.0)
     );
     let first = registry.next_put().await;
     let second = registry.next_put().await;
     for refresh in [&first, &second] {
         assert_eq!(
             refresh.json()["registers"]["temp"]["value"],
-            json!(30),
+            json!(30.0),
             "refresh must use the current value"
         );
     }
@@ -191,8 +189,8 @@ async fn refresh_republishes_latest_value() {
     cancel.cancel();
 }
 
-/// Port of `TestClient_Provide_ContextCancel`: the receiver closes, the long
-/// poll is aborted and nothing more is published.
+/// Cancellation closes the receiver, aborts the long poll, and stops the
+/// publications.
 #[tokio::test]
 async fn cancellation_closes_receiver_and_aborts_long_poll() {
     let mut registry = FakeRegistry::start().await;
@@ -221,7 +219,8 @@ async fn cancellation_closes_receiver_and_aborts_long_poll() {
     registry.no_put_for(Duration::from_millis(400)).await;
 }
 
-/// Port of `TestClient_Provide_RejectsDuplicateNameAndInvalidTTL`.
+/// A name that is provided already and a TTL without a refresh interval are
+/// rejected.
 #[tokio::test]
 async fn rejects_duplicate_name_and_invalid_ttl() {
     let registry = FakeRegistry::start().await;
@@ -244,9 +243,8 @@ async fn rejects_duplicate_name_and_invalid_ttl() {
     cancel.cancel();
 }
 
-/// Port of `TestClient_Provide_SerializesUpdatesAndRefreshes`: with a TTL of
-/// 20 ms and a stalled PUT, no second PUT of the register runs concurrently;
-/// cancelling aborts the stalled one.
+/// With a TTL of 20 ms and a stalled PUT, no second PUT of the register runs
+/// concurrently; cancelling aborts the stalled one.
 #[tokio::test]
 async fn writes_never_overlap() {
     let puts = Arc::new(AtomicUsize::new(0));
@@ -359,7 +357,7 @@ async fn slow_registry_backpressure_without_coalescing() {
     cancel.cancel();
 }
 
-/// Port of `TestProviderBatchPolling`: one poll carries every provided name.
+/// One poll carries every provided name.
 #[tokio::test]
 async fn one_poll_carries_all_names() {
     let mut registry = FakeRegistry::start().await;
@@ -409,7 +407,7 @@ async fn one_poll_carries_all_names() {
     cancel.cancel();
 }
 
-/// Port of `TestProviderBatchPolling_DynamicProviders`.
+/// A cancelled provider leaves the poll; the others stay in it.
 #[tokio::test]
 async fn cancelled_provider_leaves_the_poll() {
     let mut registry = FakeRegistry::start().await;
@@ -472,8 +470,8 @@ async fn failed_poll_is_retried_after_one_second() {
     cancel.cancel();
 }
 
-/// Go ignores a failed initial publication: `provide` still succeeds and the
-/// provider stays alive until cancelled.
+/// A failed initial publication does not fail `provide`; the provider stays
+/// alive until cancelled.
 #[tokio::test]
 async fn unreachable_registry_does_not_fail_provide() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -509,10 +507,10 @@ fn public_types_and_futures_are_thread_safe() {
     assert_error::<Error>();
 
     let client = Client::new("http://localhost:1").unwrap();
-    let wire = bleriot_registry::ProviderClient::new("http://localhost:1");
+    let wire = bleriot_registry::ProviderClient::new("http://localhost:1").unwrap();
     let cancel = CancellationToken::new();
     let ttl = Duration::from_secs(1);
     assert_send(&client.provide(cancel.clone(), "a", Value::Null, Metadata::new(), ttl));
     assert_send(&wire.set_registers(&cancel, std::collections::BTreeMap::new()));
-    assert_send(&wire.get_change_requests(&cancel, ["a"], Duration::ZERO));
+    assert_send(&wire.take_change_requests(&cancel, ["a"], Duration::ZERO));
 }

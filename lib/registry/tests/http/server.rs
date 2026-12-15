@@ -70,7 +70,7 @@ impl Response {
         }
     }
 
-    /// A JSON body as Go's `json.Encoder` writes it (with a trailing newline).
+    /// A JSON body with a trailing newline, as the Registry writes it.
     pub fn json(value: &Value) -> Response {
         let mut body = serde_json::to_vec(value).unwrap();
         body.push(b'\n');
@@ -236,35 +236,28 @@ async fn write_response(stream: &mut TcpStream, response: &Response) -> std::io:
     stream.flush().await
 }
 
-/// Parses the Go duration texts the client sends as `wait`.
-pub fn parse_go_duration(text: &str) -> Duration {
-    let mut rest = text;
-    let mut nanos = 0.0;
-    while !rest.is_empty() {
-        let number_end = rest
-            .find(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
-            .unwrap();
-        let number: f64 = rest[..number_end].parse().unwrap();
-        rest = &rest[number_end..];
-        let unit_end = rest
-            .find(|ch: char| ch.is_ascii_digit())
-            .unwrap_or(rest.len());
-        let scale = match &rest[..unit_end] {
-            "ns" => 1.0,
-            "µs" | "us" => 1e3,
-            "ms" => 1e6,
-            "s" => 1e9,
-            "m" => 60e9,
-            "h" => 3600e9,
-            unit => panic!("unknown duration unit {unit:?} in {text:?}"),
-        };
-        nanos += number * scale;
-        rest = &rest[unit_end..];
+/// Parses a duration as the client sends it in `wait`: an integer followed by
+/// the unit `ns`, `us`, `ms`, `s`, `m`, or `h`.
+pub fn parse_duration(text: &str) -> Duration {
+    let unit_start = text
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or_else(|| panic!("no unit in duration {text:?}"));
+    let (number, unit) = text.split_at(unit_start);
+    let number: u64 = number
+        .parse()
+        .unwrap_or_else(|error| panic!("bad number in duration {text:?}: {error}"));
+    match unit {
+        "ns" => Duration::from_nanos(number),
+        "us" => Duration::from_micros(number),
+        "ms" => Duration::from_millis(number),
+        "s" => Duration::from_secs(number),
+        "m" => Duration::from_secs(number * 60),
+        "h" => Duration::from_secs(number * 3600),
+        _ => panic!("unknown unit in duration {text:?}"),
     }
-    Duration::from_nanos(nanos as u64)
 }
 
-/// A fake Registry with the provider semantics of reg v1.0.15's server:
+/// A fake Registry with the provider semantics of the real one:
 /// `PUT /provider` stores values and answers 204, `GET /provider` takes the
 /// pending change requests of the named registers and long-polls up to `wait`.
 pub struct FakeRegistry {
@@ -424,7 +417,7 @@ async fn handle(
             let wait = request
                 .query_all("wait")
                 .first()
-                .map_or(Duration::ZERO, |wait| parse_go_duration(wait));
+                .map_or(Duration::ZERO, |wait| parse_duration(wait));
             let deadline = Instant::now() + wait;
             loop {
                 let changed = state.changed.notified();

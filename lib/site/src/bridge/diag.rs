@@ -259,7 +259,12 @@ impl Diagnostics {
                 counters.batch_error += 1;
                 counters.last_publish_error = now;
                 drop(counters);
-                error!(values = names.len(), err = %err, "diagnostics batch publish failed");
+                // Log `err` as an error value to show its sources, such as a refused connection.
+                error!(
+                    values = names.len(),
+                    err = &*err,
+                    "diagnostics batch publish failed"
+                );
             }
             Ok(()) => {
                 for (name, value) in names.iter().zip(sent_values) {
