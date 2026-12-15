@@ -185,12 +185,11 @@ The shared [codec](../../lib/shared/dongle/protocol.go) defines the wire format.
 The board definition is [fw/target.json](fw/target.json) in this
 repository. Firmware defines its pins and USB identity.
 TinyGo supplies only the generic PY32F403 port.
-Use the native USB support from the
-[TinyGo support branch](https://github.com/burgrp/tinygo/tree/feat/py32f403-usb).
-Keep `TINYGOROOT` pointed at that checkout.
-The [clock/timer](https://github.com/tinygo-org/tinygo/pull/6719) and
-[USB](https://github.com/tinygo-org/tinygo/pull/6716) changes are under upstream review.
-Do not assume that a standard TinyGo release contains this support.
+Use TinyGo built from the upstream `dev` branch, with `TINYGOROOT` set to that
+checkout. The branch contains the merged
+[clock/timer](https://github.com/tinygo-org/tinygo/pull/6719),
+[USB](https://github.com/tinygo-org/tinygo/pull/6716), and device ID changes.
+TinyGo 0.45.0 and earlier releases do not contain them.
 
 From the repository root, run:
 
