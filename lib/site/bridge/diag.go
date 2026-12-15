@@ -141,11 +141,9 @@ func (d *Diagnostics) run(ctx context.Context, nodes []DiagNode, dongles []DiagD
 			if !changed && !refresh && !pending[name] {
 				continue
 			}
-			metadata := map[string]any(nil)
-			if !sent {
-				metadata = diagMeta(value.typ)
-			}
-			updates[name] = wirerest.RegisterUpdate{Value: value.value, Metadata: metadata, TTL: d.ttl}
+			// The registry replaces a register's metadata on every update, and
+			// an omitted map clears it, so every update carries the metadata.
+			updates[name] = wirerest.RegisterUpdate{Value: value.value, Metadata: diagMeta(value.typ), TTL: d.ttl}
 		}
 		if len(updates) == 0 {
 			tick++

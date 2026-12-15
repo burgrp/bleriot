@@ -88,6 +88,12 @@ The downloaded version matches commit
 The public database did not verify the initial checksum.
 The commands did not change persistent Go settings.
 
+Release `lib/v1.14.2` uses PAN211x driver `v1.0.3` and bit-bang SPI driver
+`bb/spi` `v1.0.1`.
+These drivers keep each SCK and CS level for at least eight CPU cycles.
+Thus an SCK pulse cannot become shorter than the PAN211x minimum when the
+compiler inlines the pin writes (PAN211x reference manual V1.6, §9.2.3).
+
 ---
 
 ## 3. Device Addressing

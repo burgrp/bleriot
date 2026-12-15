@@ -113,13 +113,23 @@ func (d *Device) command(req [reportLen]byte) ([reportLen]byte, error) {
 		timeout = defaultCommandTimeout
 	}
 	deadline := time.Now().Add(timeout)
+	// The Go runtime poller handles an *os.File opened on hidraw: Read and Write
+	// wait in the runtime and never return EAGAIN, so without a deadline a
+	// silent device blocks forever. With a deadline they return
+	// os.ErrDeadlineExceeded. Handles without deadline support return EAGAIN,
+	// which the loops below poll until the same deadline.
+	if f, ok := d.f.(interface{ SetDeadline(time.Time) error }); ok {
+		if err := f.SetDeadline(deadline); err != nil && !errors.Is(err, os.ErrNoDeadline) {
+			return resp, fmt.Errorf("mcp2210: set deadline: %w", err)
+		}
+	}
 	for {
 		n, err := d.f.Write(buf)
 		if isWouldBlock(err) && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
 			continue
 		}
-		if isWouldBlock(err) {
+		if isTimeout(err) {
 			return resp, ErrCommandTimeout
 		}
 		if err != nil {
@@ -136,7 +146,7 @@ func (d *Device) command(req [reportLen]byte) ([reportLen]byte, error) {
 			time.Sleep(time.Millisecond)
 			continue
 		}
-		if isWouldBlock(err) {
+		if isTimeout(err) {
 			return resp, ErrCommandTimeout
 		}
 		if err != nil {
@@ -158,6 +168,11 @@ func (d *Device) command(req [reportLen]byte) ([reportLen]byte, error) {
 
 func isWouldBlock(err error) bool {
 	return errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK)
+}
+
+// isTimeout reports an exchange that did not complete before its deadline.
+func isTimeout(err error) bool {
+	return isWouldBlock(err) || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 // resolve maps a selector to a /dev/hidraw* device node.

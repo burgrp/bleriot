@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -237,6 +238,11 @@ func TestDiagnosticsCoalescesUnchangedValuesAndRetriesFailure(t *testing.T) {
 	}
 	if _, ok := second["diag.hub.main.publisher.batch.success"]; !ok {
 		t.Error("publisher success counter missing")
+	}
+	for name, update := range second {
+		if update.Metadata == nil || !reflect.DeepEqual(update.Metadata, first[name].Metadata) {
+			t.Errorf("%s metadata = %v, want %v", name, update.Metadata, first[name].Metadata)
+		}
 	}
 }
 

@@ -24,16 +24,16 @@ trailing `.` from the configured prefix before appending its paths.
 
 ## Types and Lifetime
 
-Every diagnostic register has Registry type `int` and initial metadata:
+Every diagnostic register has Registry type `int` and this metadata:
 
 ```text
 type=int, readOnly=true, diagnostic=true, schema=10
 ```
 
-Metadata is sent when a path is first published by this process. Later updates
-and TTL refreshes omit metadata. The active version is always the value of
-`bleriot.hub.main.schema.version`; metadata retained on an existing Registry
-path is not authoritative.
+Every update and TTL refresh carries this metadata. The Registry replaces a
+register's metadata on each update, so an update without metadata would clear
+it. The active version is always the value of
+`bleriot.hub.main.schema.version`.
 
 The kinds below describe metric semantics. Registry v1.0.12 currently exports
 numeric and boolean Registry values to Prometheus as gauges; strings and `nil`
@@ -149,11 +149,10 @@ $$
 $$
 
 A failed batch marks every included path pending; all are retried on the next
-snapshot, with metadata again if none has yet succeeded. Failed batches do not
-increase `values.sent` or `values.coalesced`. A snapshot with no values to send
-does not count as a successful batch. Publisher self-counters are updated after
-a successful batch is assembled, so the batch carrying their new values can
-lag the event by one interval.
+snapshot. Failed batches do not increase `values.sent` or `values.coalesced`. A
+snapshot with no values to send does not count as a successful batch. Publisher
+self-counters are updated after a successful batch is assembled, so the batch
+carrying their new values can lag the event by one interval.
 
 ### Successful transaction latency
 

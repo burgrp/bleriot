@@ -163,6 +163,38 @@ func TestCommandTimesOutOnWouldBlock(t *testing.T) {
 	}
 }
 
+// TestCommandTimesOutOnSilentPollableDevice uses a non-blocking socket, which
+// the Go runtime poller handles like a hidraw node: Read waits in the runtime
+// instead of returning EAGAIN. Only a deadline ends the wait.
+func TestCommandTimesOutOnSilentPollableDevice(t *testing.T) {
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := os.NewFile(uintptr(fds[1]), "silent-mcp2210")
+	defer peer.Close()
+	if err := syscall.SetNonblock(fds[0], true); err != nil {
+		t.Fatal(err)
+	}
+	f := os.NewFile(uintptr(fds[0]), "hidraw-test")
+	d := &Device{f: f, commandTimeout: 50 * time.Millisecond}
+	defer d.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.command([reportLen]byte{cmdSPITransfer})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCommandTimeout) {
+			t.Fatalf("command error = %v, want ErrCommandTimeout", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("command blocked on a silent device")
+	}
+}
+
 func TestClose(t *testing.T) {
 	d := &Device{}
 	if err := d.Close(); err != nil {
