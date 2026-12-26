@@ -1,5 +1,5 @@
-github.com/burgrp/bleriot/lib v1.14.2 h1:v9RdkQ89dla/3HHUuqJligBtNT6342IjNWMJif7xUYI=
-github.com/burgrp/bleriot/lib v1.14.2/go.mod h1:adWYF1n7U9gcPBaYnokRfB9wDAUDuuEq4Tl3VjufK/A=
+github.com/burgrp/bleriot/lib v1.15.0 h1:UjjM36b8ZeBRHXvfCh7oERJB1+GF1svnyk6P4XdxX/g=
+github.com/burgrp/bleriot/lib v1.15.0/go.mod h1:adWYF1n7U9gcPBaYnokRfB9wDAUDuuEq4Tl3VjufK/A=
 github.com/burgrp/reg v1.0.18 h1:kNiDG3TpG7Ko8A50fL0Qt3+v2ZDq2wuu9EGDs1j9E0M=
 github.com/burgrp/reg v1.0.18/go.mod h1:hvDI6sL/cvfcOCCA+reXCe8T6eMgqAJxj7OClXq99zw=
 github.com/burgrp/tinygo-drivers/bb/spi v1.0.1 h1:GGFF0NT2w4dY1n9Z08+ZGDuC1BbF8Ljw3sYOa5RO+Bs=

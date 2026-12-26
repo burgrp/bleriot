@@ -6,8 +6,8 @@
 //
 // The device's identity (RF address, XTEA key, channel, spread factor) and its
 // config are compiled into the program image rather than loaded from a separate
-// provisioning flash page. The generated entry point calls Run with a
-// node.Provisioning value and spec.Config.
+// provisioning flash page. The generated entry point starts the hardware watchdog
+// and calls Run with a node.Provisioning value and spec.Config.
 //
 // On boot Run:
 //   - initialises the PAN211x radio in BLE LongRange mode and applies the
@@ -164,8 +164,8 @@ func (d *Device) ledLoop(pin machine.Pin, period *atomic.Int32) {
 	}
 }
 
-// haltBlink logs msg once and blinks the red LED forever; the device cannot make
-// progress (wrong device or a failed peripheral).
+// haltBlink logs msg and blinks the red LED until the watchdog resets the MCU;
+// the device cannot make progress (wrong device or a failed peripheral).
 func haltBlink(msg string, period time.Duration) {
 	println(msg)
 	for {
