@@ -13,6 +13,7 @@ import (
 
 	"time"
 
+	"github.com/burgrp/bleriot/lib/node/watchdog"
 	"github.com/burgrp/bleriot/lib/shared/protocol"
 )
 
@@ -30,6 +31,9 @@ const (
 //
 //go:linkname nanotime runtime.nanotime
 func nanotime() int64
+
+// feedWatchdog is a variable so that tests can observe it.
+var feedWatchdog = watchdog.Feed
 
 // Radio is the minimal transport the runtime needs.
 type Radio interface {
@@ -108,7 +112,11 @@ func (n *Node) Run() {
 // it handled one. Every handled packet refreshes the liveness state reported by
 // PollWithStatus. Poll is exported so firmware can interleave other work (and
 // so tests can step the runtime deterministically).
+//
+// Every call feeds the hardware watchdog, with or without a packet. The MCU
+// resets when firmware does not call Poll within watchdog.Timeout.
 func (n *Node) Poll() bool {
+	feedWatchdog()
 	m, ok := n.radio.Receive(n.rxBuf[:])
 	if !ok || m != protocol.PacketLen {
 		return false

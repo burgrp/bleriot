@@ -134,6 +134,23 @@ func newTestNodeWithOnlineTimeout(t *testing.T, dev Device, onlineTimeout time.D
 	return n, radio
 }
 
+func TestIdlePollFeedsWatchdog(t *testing.T) {
+	feeds := 0
+	original := feedWatchdog
+	feedWatchdog = func() { feeds++ }
+	defer func() { feedWatchdog = original }()
+
+	n, _ := newTestNode(t, &fakeDevice{})
+	for poll := 1; poll <= 2; poll++ {
+		if n.Poll() {
+			t.Fatal("Poll handled a packet on an idle radio")
+		}
+		if feeds != poll {
+			t.Fatalf("watchdog fed %d times after %d idle polls", feeds, poll)
+		}
+	}
+}
+
 func TestGetRepliesWithCurrentValue(t *testing.T) {
 	dev := &fakeDevice{value: 42}
 	n, radio := newTestNode(t, dev)

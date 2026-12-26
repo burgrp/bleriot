@@ -528,8 +528,9 @@ channel and config.
 
 The identity and per-device online timeout travel as a `node.Provisioning` value
 (address, key, channel, spread factor, online timeout) alongside the device
-type's `Config`. The generated file is a trivial `main()` that calls the board
-module's `Run(prov, cfg)`; everything else is hand-written firmware.
+type's `Config`. The generated `main()` starts the hardware watchdog (§12.3) and
+then calls the board module's `Run(prov, cfg)`. Everything else is hand-written
+firmware.
 
 ### 11.6 Worked Example
 
@@ -638,3 +639,43 @@ later calls it is true only when the returned `online` or `led` value differs
 from the preceding `PollWithStatus` result. No callback, timer goroutine, or
 hardware pin is owned by the runtime; firmware must call `PollWithStatus`
 frequently enough to observe the heartbeat edges it intends to display.
+
+### 12.3 Hardware Watchdog
+
+The hardware watchdog resets the MCU when the firmware hangs. A panic, a
+HardFault, or a full heap also stops the firmware in an endless loop. Without a
+watchdog, the outputs then keep their last state until a power cycle.
+
+The generated `main()` starts the watchdog before it calls the board firmware.
+Each `Poll` or `PollWithStatus` call feeds it, with or without a received packet.
+Thus a node does not reset when the hub is offline.
+
+The time between two feeds must not be more than 5 seconds (`watchdog.Timeout`).
+The same limit applies from the start of `main()` to the first `Poll`. The
+watchdog clock of an MCU is not accurate. On PY32, the actual limit can be from
+4 to 6.5 seconds. Only a reset stops the watchdog.
+
+Obey these rules in board firmware:
+
+- Call `Poll` continuously from the main loop.
+- Call `watchdog.Feed()` during an operation that can take more than 4 seconds.
+- Make sure that the outputs are safe after a reset. An endless loop after a
+  fatal error also causes a reset.
+
+The watchdog monitors only the goroutine that calls `Poll`. It does not find a
+different goroutine that is blocked.
+
+The [`node/watchdog`](node/watchdog) package uses the `machine/watchdog` package
+of TinyGo. If TinyGo has no watchdog driver for the MCU, the firmware operates
+without a watchdog and prints `watchdog: not supported on this MCU` at startup.
+TinyGo 0.45.0 has no watchdog driver for PY32. After a watchdog reset, the
+firmware prints `watchdog: restarted after a hang`.
+
+The watchdog also counts while a debugger stops the CPU. Before you use
+breakpoints on a PY32F002A, PY32F003, or PY32F030, stop the watchdog clock in GDB:
+
+```gdb
+set {unsigned int}0x40015808 = 0x1000
+```
+
+The MCU keeps this setting until you remove the power.

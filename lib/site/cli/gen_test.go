@@ -99,6 +99,9 @@ func TestRunGenOutput(t *testing.T) {
 			t.Errorf("generated source missing %q:\n%s", w, out)
 		}
 	}
+	if !strings.Contains(out, "func main() {\n\twatchdog.Start()\n\tdevicefw.Run(") {
+		t.Errorf("generated main does not start the watchdog before the firmware:\n%s", out)
+	}
 }
 
 func TestRunGenDisabledInstance(t *testing.T) {
@@ -268,6 +271,8 @@ func (generatedSourceImporter) Import(importPath string) (*types.Package, error)
 		name := types.NewTypeName(token.NoPos, pkg, "Provisioning", nil)
 		types.NewNamed(name, types.NewStruct(fields, nil), nil)
 		pkg.Scope().Insert(name)
+	case firmwareWatchdogPkg:
+		pkg.Scope().Insert(types.NewFunc(token.NoPos, pkg, "Start", types.NewSignatureType(nil, nil, nil, nil, nil, false)))
 	case "github.com/burgrp/bleriot/lib/shared/config":
 		name := types.NewTypeName(token.NoPos, pkg, "SpreadFactor", nil)
 		types.NewNamed(name, types.Typ[types.Uint8], nil)
